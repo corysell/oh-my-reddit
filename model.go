@@ -90,7 +90,8 @@ const (
 	releaseFast      = 180 * time.Millisecond // drain a backlog (e.g. first load)
 	fadeDuration     = 2200 * time.Millisecond
 	appearDuration   = 450 * time.Millisecond
-	initialCap       = 30 // cap the first batch so launch isn't a minutes-long drain
+	initialCap       = 30              // cap the first batch so launch isn't a minutes-long drain
+	velocityMaxLag   = 2 * time.Minute // how far behind now the /min window may end (see velocity)
 
 	// Narration: read comments aloud as they arrive. We can't keep up with a
 	// fast thread, so it samples — after finishing one it pauses, then reads the
@@ -202,11 +203,12 @@ type model struct {
 	opImageRenderW int            // content width opImageRender was built at
 
 	// live comment feed
-	comments      []comment          // visible
-	pending       []comment          // fetched, awaiting graceful release
-	seen          map[string]bool    // dedup by id
-	byName        map[string]comment // fullname -> comment, to resolve reply parents
-	scores        map[string]int     // latest score per id, refreshed every poll
+	comments      []comment            // visible
+	pending       []comment            // fetched, awaiting graceful release
+	seen          map[string]bool      // dedup by id
+	byName        map[string]comment   // fullname -> comment, to resolve reply parents
+	scores        map[string]int       // latest score per id, refreshed every poll
+	feedCache     map[string]feedBlock // rendered comment blocks by id (see cachedBlock)
 	vp            viewport.Model
 	ready         bool
 	title         string
@@ -278,6 +280,7 @@ func newModel() model {
 		seen:          map[string]bool{},
 		byName:        map[string]comment{},
 		scores:        map[string]int{},
+		feedCache:     map[string]feedBlock{},
 		listSort:      sortHot,
 		sp:            sp,
 		aiEnabled:     os.Getenv("OPENAI_API_KEY") != "", // .env already loaded in main()

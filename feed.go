@@ -32,6 +32,7 @@ func (m *model) startFeed(url, title, sub string, live bool) {
 	m.seen = map[string]bool{}
 	m.byName = map[string]comment{}
 	m.scores = map[string]int{}
+	m.feedCache = map[string]feedBlock{}
 	m.demoIndex = 0
 	m.demoBeat = 0
 	m.updatedAt = time.Time{}
@@ -380,15 +381,12 @@ func (m model) activitySpark() string {
 	const bucketSec = 30
 	nowB := time.Now().Unix() / bucketSec // current absolute bucket index
 	counts := make([]int, buckets)
-	for _, c := range m.comments {
-		if c.isSummary {
-			continue
-		}
+	m.fetchedComments(func(c comment) {
 		idx := buckets - 1 - int(nowB-c.postedAt.Unix()/bucketSec) // current bucket at right
 		if idx >= 0 && idx < buckets {
 			counts[idx]++
 		}
-	}
+	})
 
 	// Scale to the busiest COMPLETED bucket so the still-filling current bucket
 	// doesn't retroactively shrink the past. Fall back to full max early on.
@@ -425,16 +423,45 @@ func sparkline(counts []int, maxC int) string {
 	return b.String()
 }
 
-// velocity is how active the thread is: comments actually posted to Reddit in
-// the trailing minute (by their real timestamp), not how fast we display them.
-func (m model) velocity() int {
-	cutoff := time.Now().Add(-time.Minute)
-	n := 0
-	for _, c := range m.comments {
-		if c.postedAt.After(cutoff) {
-			n++
+// fetchedComments calls fn for every real comment fetched so far, shown or still
+// queued. Activity metrics read both so a release backlog doesn't hide activity.
+func (m model) fetchedComments(fn func(c comment)) {
+	for _, list := range [][]comment{m.comments, m.pending} {
+		for _, c := range list {
+			if !c.isSummary {
+				fn(c)
+			}
 		}
 	}
+}
+
+// velocity is how active the thread is: comments actually posted to Reddit per
+// minute (by their real timestamp), not how fast we display them. Reddit's
+// listing runs roughly half a minute behind, so a window ending at "now" would
+// always miss its newest stretch; the minute instead ends at the newest comment
+// fetched. That edge is held to within velocityMaxLag of now so a thread that
+// goes quiet decays to 0 instead of freezing on its last busy minute.
+func (m model) velocity() int {
+	now := time.Now()
+	var edge time.Time
+	m.fetchedComments(func(c comment) {
+		if c.postedAt.After(edge) {
+			edge = c.postedAt
+		}
+	})
+	if floor := now.Add(-velocityMaxLag); edge.Before(floor) {
+		edge = floor
+	}
+	if edge.After(now) {
+		edge = now
+	}
+	cutoff := edge.Add(-time.Minute)
+	n := 0
+	m.fetchedComments(func(c comment) {
+		if c.postedAt.After(cutoff) && !c.postedAt.After(edge) {
+			n++
+		}
+	})
 	return n
 }
 

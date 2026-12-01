@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	tea "github.com/charmbracelet/bubbletea"
 )
 
 func TestFuzzyFilter(t *testing.T) {
@@ -270,5 +272,84 @@ func TestEnqueueDedupAndCap(t *testing.T) {
 	}
 	if m2.pending[0].id != "c10" {
 		t.Errorf("cap kept the wrong slice: first id %q, want c10 (newest %d)", m2.pending[0].id, initialCap)
+	}
+}
+
+// feedTestModel is a sized, ready model with no comments yet.
+func feedTestModel() model {
+	mm, _ := newModel().Update(tea.WindowSizeMsg{Width: 120, Height: 40})
+	m := mm.(model)
+	m.ready = true
+	return m
+}
+
+// The cached feed must always match a from-scratch render, including after a
+// score refresh and while a comment is being read aloud.
+func TestFeedCacheMatchesFreshRender(t *testing.T) {
+	m := feedTestModel()
+	settled := time.Now().Add(-10 * time.Minute)
+	for _, c := range []comment{
+		{id: "t1_a", author: "alice", body: "first 🏈", score: 1, hasScore: true, parentID: "t3_x"},
+		{id: "t1_b", author: "bob", body: "a reply", score: 2, hasScore: true, parentID: "t1_a"},
+		{id: "ai-1", isSummary: true, aiHeader: "live sentiment", body: "Fans are upset."},
+	} {
+		c.postedAt, c.shownAt = settled, settled
+		m.byName[c.id] = c
+		m.comments = append(m.comments, c)
+	}
+	fresh := func() string {
+		f := m
+		f.feedCache = map[string]feedBlock{}
+		s, _, _ := f.feedContent()
+		return s
+	}
+
+	if got := func() string { s, _, _ := m.feedContent(); return s }(); got != fresh() {
+		t.Fatal("first render differs from a fresh render")
+	}
+	if len(m.feedCache) != 3 {
+		t.Fatalf("cached %d blocks, want 3 settled ones", len(m.feedCache))
+	}
+
+	m.scores["t1_a"] = 42
+	got, _, _ := m.feedContent()
+	if got != fresh() || !strings.Contains(got, "42") {
+		t.Error("a score refresh was served from a stale cache entry")
+	}
+
+	m.speakingID = "t1_b"
+	if got, _, _ := m.feedContent(); got != fresh() {
+		t.Error("the comment being read aloud was served from the cache")
+	}
+}
+
+// A comment still fading in changes every frame, so it must never be cached.
+func TestFeedCacheSkipsFadingComments(t *testing.T) {
+	m := feedTestModel()
+	m.comments = []comment{{id: "t1_new", author: "carol", body: "just in", postedAt: time.Now(), shownAt: time.Now()}}
+	m.feedContent()
+	if _, ok := m.feedCache["t1_new"]; ok {
+		t.Error("a fading comment was cached")
+	}
+}
+
+// velocity counts queued comments too, and measures the minute ending at the
+// newest fetched comment so Reddit's listing lag doesn't zero it out.
+func TestVelocity(t *testing.T) {
+	now := time.Now()
+	at := func(ago time.Duration) comment { return comment{postedAt: now.Add(-ago)} }
+
+	m := model{
+		comments: []comment{at(200 * time.Second), at(50 * time.Second), at(45 * time.Second), at(40 * time.Second)},
+		pending:  []comment{at(35 * time.Second), at(32 * time.Second)},
+	}
+	m.comments = append(m.comments, comment{isSummary: true, postedAt: now.Add(-10 * time.Second)})
+	if got := m.velocity(); got != 5 {
+		t.Errorf("velocity = %d, want 5 (shown + queued in the minute before the newest, no AI cards)", got)
+	}
+
+	quiet := model{comments: []comment{at(10 * time.Minute), at(10*time.Minute + time.Second)}}
+	if got := quiet.velocity(); got != 0 {
+		t.Errorf("quiet thread velocity = %d, want 0", got)
 	}
 }

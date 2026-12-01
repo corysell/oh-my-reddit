@@ -96,7 +96,7 @@ say "oh my reddit"
 - **Polling.** The feed polls every 10 seconds. It uses conditional requests (`If-None-Match` and `If-Modified-Since`) so Reddit can answer `304 Not Modified` when nothing changed, which is cheap and less likely to get throttled. On `429` or `5xx` it honors `Retry-After` and backs off with jitter.
 - **Graceful streaming.** New comments are queued and released one at a time, each fading in, instead of dumping all at once.
 - **Live votes.** Each poll refreshes every visible comment's score.
-- **Activity sparkline.** The status bar shows a 14-bar sparkline of comments per 30 seconds. The buckets are fixed wall-clock slices, so past bars stay put and the window steps left every 30 seconds.
+- **Activity sparkline.** The status bar shows a 14-bar sparkline of comments per 30 seconds. The buckets are fixed wall-clock slices, so past bars stay put and the window steps left every 30 seconds. The sparkline and the comments-per-minute rate count every fetched comment, including ones still queued, and the rate measures the minute ending at the newest comment because Reddit's listing runs about half a minute behind.
 - **Demo mode** plays a scripted match thread on a loop, so the chat clusters around what is "happening" (a goal sets off a rush, a bad call a pile-on), with no network or login.
 
 ## Files
