@@ -97,18 +97,64 @@ func (m model) feedContent() (string, []int, int) {
 	if innerWidth < 10 {
 		innerWidth = 10
 	}
+	// Two blank lines between comments so each gets room to breathe. Blocks come
+	// back already padded by feedStyle, so the separator rows are padded to the
+	// same width by hand rather than running the whole feed through feedStyle.
+	blank := strings.Repeat(" ", innerWidth+feedStyle.GetHorizontalPadding())
+	sep := "\n" + blank + "\n" + blank + "\n"
 	blocks := make([]string, 0, len(displayed))
 	starts := make([]int, 0, len(displayed))
 	line := 0
 	for _, c := range displayed {
-		b := m.renderComment(c, innerWidth)
+		block, h := m.cachedBlock(c, innerWidth)
+		blocks = append(blocks, block)
 		starts = append(starts, line)
-		blocks = append(blocks, b)
-		line += lipgloss.Height(b) + 2 // +2 for the two blank separator lines
+		line += h + 2 // +2 for the two blank separator lines
 	}
 	total := line - 2 // last +2 was a separator that doesn't exist after the final block
-	// Two blank lines between comments so each gets room to breathe.
-	return feedStyle.Render(strings.Join(blocks, "\n\n\n")), starts, total
+	return strings.Join(blocks, sep), starts, total
+}
+
+// feedBlock is one comment's rendered, feedStyle-padded block, kept so a refresh
+// doesn't re-render thousands of unchanged comments. Without it, a busy thread's
+// feed gets slow enough to fall behind the release queue.
+type feedBlock struct {
+	key    feedBlockKey
+	text   string
+	height int
+}
+
+// feedBlockKey holds everything that can change how a settled comment renders.
+type feedBlockKey struct {
+	width     int
+	score     int
+	age       string
+	hasParent bool // the reply reference shows once its parent has been fetched
+}
+
+// cachedBlock returns c rendered and padded, plus its height in lines. Comments
+// still fading in or being read aloud change every frame, so they always render
+// fresh and are never stored.
+func (m model) cachedBlock(c comment, width int) (string, int) {
+	settled := c.id != "" && c.id != m.speakingID &&
+		(c.shownAt.IsZero() || time.Since(c.shownAt) >= fadeDuration)
+	var key feedBlockKey
+	if settled {
+		key = feedBlockKey{width: width, score: c.score, age: agoString(time.Since(c.postedAt))}
+		if v, ok := m.scores[c.id]; ok {
+			key.score = v
+		}
+		_, key.hasParent = m.byName[c.parentID]
+		if e, ok := m.feedCache[c.id]; ok && e.key == key {
+			return e.text, e.height
+		}
+	}
+	text := feedStyle.Render(m.renderComment(c, width))
+	h := lipgloss.Height(text)
+	if settled && m.feedCache != nil {
+		m.feedCache[c.id] = feedBlock{key: key, text: text, height: h}
+	}
+	return text, h
 }
 
 // renderComment fades a freshly released comment in (text brightens from faint

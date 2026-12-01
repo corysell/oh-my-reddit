@@ -25,6 +25,7 @@ go vet ./...
 - Four screens routed by the `screen` enum: connect (auth), input, thread list, feed.
 - Comments come from a thread's JSON endpoint (`sort=new`), with an RSS fallback when JSON is blocked. The feed polls every 10s with conditional requests and backoff (`reddit.go`).
 - New comments are queued and released one at a time so a busy thread streams smoothly instead of dumping all at once (`feed.go`).
+- Each settled comment's rendered block is cached by id (`cachedBlock` in `view_feed.go`), keyed on everything that can change its look (width, score, age text, reply parent). Comments still fading in or being read aloud always render fresh. Without the cache, re-rendering thousands of comments on every release and fade frame made a busy thread fall behind its queue. If you add something that changes how a settled comment renders, add it to `feedBlockKey`.
 - Background work (polling, fetching, AI, narration) runs as `tea.Cmd`s (`commands.go`, `narrate.go`). Bubble Tea ticks cannot be cancelled, so commands carry a generation counter (`loopGen`, `narrateGen`, `animGen`) and stale ticks are tagged and dropped.
 
 ## File map
