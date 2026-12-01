@@ -288,20 +288,32 @@ var listSorts = []listSort{sortHot, sortNew, sortRising, sortTop}
 // JSON (pins + comment counts) and falls back to RSS when JSON is blocked.
 func fetchThreads(subreddit string, sort listSort) ([]thread, error) {
 	sub := cleanSubreddit(subreddit)
-	if ts, err := fetchThreadsJSON(sub, sort); err == nil && len(ts) > 0 {
+	ts, jerr := fetchThreadsJSON(sub, sort)
+	if jerr == nil && len(ts) > 0 {
 		return ts, nil
 	}
 	ts, err := fetchThreadsRSS(sub, sort)
 	if errors.Is(err, errNotFound) {
+		// Reddit now 404s RSS even for real subreddits, so a 404 here only means
+		// "no such subreddit" if JSON said so too; otherwise JSON's error is the
+		// real reason.
+		if jerr != nil && !errors.Is(jerr, errNotFound) {
+			return nil, jerr
+		}
 		return nil, fmt.Errorf("no subreddit called r/%s", sub)
 	}
 	return ts, err
 }
 
+// apiHost serves the JSON endpoints. www.reddit.com 403s the path-style listing
+// (/r/<sub>/<sort>.json) and silently ignores ?sort= on /r/<sub>.json, while
+// oauth.reddit.com accepts the browser session cookie and honors the sort.
+const apiHost = "https://oauth.reddit.com"
+
 // threadsJSONURL builds a subreddit listing endpoint for the given sort. "top"
 // needs a time window; we default to the day so it tracks what's big right now.
 func threadsJSONURL(sub string, sort listSort) string {
-	u := "https://www.reddit.com/r/" + sub + ".json?sort=" + string(sort) + "&limit=100&raw_json=1"
+	u := apiHost + "/r/" + sub + "/" + string(sort) + ".json?limit=100&raw_json=1"
 	if sort == sortTop {
 		u += "&t=day"
 	}
@@ -525,7 +537,7 @@ func jsonURL(raw string) string {
 	path = strings.TrimSuffix(path, ".json")
 	path = strings.TrimSuffix(path, ".rss")
 	path = strings.TrimSuffix(path, "/")
-	return "https://www.reddit.com" + path + ".json?sort=new&limit=200&raw_json=1"
+	return apiHost + path + ".json?sort=new&limit=200&raw_json=1"
 }
 
 // fetchUsernameFor returns the reddit username for a given Cookie header (via
@@ -575,11 +587,16 @@ func fetchUsername() (string, bool) { return fetchUsernameFor(currentCookie()) }
 // parent_id for threading, plus the OP submission) and falling back to RSS when
 // JSON is blocked. The post is nil on the RSS path (RSS carries no OP body).
 func fetchComments(threadRef string) (*post, []comment, error) {
-	if p, cs, err := fetchCommentsJSON(threadRef); err == nil && len(cs) > 0 {
+	p, cs, jerr := fetchCommentsJSON(threadRef)
+	if jerr == nil && len(cs) > 0 {
 		return p, cs, nil
 	}
 	cs, err := fetchCommentsRSS(threadRef)
 	if errors.Is(err, errNotFound) {
+		// As with listings, an RSS 404 is only trustworthy when JSON agrees.
+		if jerr != nil && !errors.Is(jerr, errNotFound) {
+			return nil, nil, jerr
+		}
 		return nil, nil, fmt.Errorf("that thread isn't on reddit anymore (it may have been deleted)")
 	}
 	return nil, cs, err
