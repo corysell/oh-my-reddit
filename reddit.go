@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -8,7 +9,6 @@ import (
 	"html"
 	"io"
 	"net/http"
-	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -19,11 +19,6 @@ import (
 	"github.com/rivo/uniseg"
 )
 
-// oh-my-reddit reads Reddit's public Atom feeds — no OAuth, no app, no
-// credentials. Reddit gates its JSON/OAuth API hard now, but the .rss feeds
-// still serve anonymously; they just rate-limit (429), which fetchBytes
-// rides out with simple backoff.
-//
 // A realistic browser User-Agent gets served where bot-looking ones get 403.
 const browserUA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
 	"AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36"
@@ -103,35 +98,56 @@ type cachedResp struct {
 	body    []byte
 }
 
-var (
-	cacheMu   sync.Mutex
-	respCache = map[string]cachedResp{}
-)
+// A cache belongs to one login. An old request cannot populate the next user's cache.
+type responseCache struct {
+	sync.Mutex
+	entries map[string]cachedResp
+}
+
+func newResponseCache() *responseCache {
+	return &responseCache{entries: make(map[string]cachedResp)}
+}
+
+// Each fetch owns its session snapshot, including any proposed renewal.
+// Only Update can commit it, after checking the request is still active.
+type redditRequest struct {
+	ctx     context.Context
+	cancel  context.CancelFunc
+	session sessionFile
+	cache   *responseCache
+	started time.Time
+}
+
+func waitForRetry(ctx context.Context, delay time.Duration) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(delay):
+		return nil
+	}
+}
 
 // fetchBytes GETs url with conditional caching, honoring Retry-After on 429/5xx
 // and falling back to jittered backoff.
-func fetchBytes(rawURL string) ([]byte, error) {
-	cacheMu.Lock()
-	cached := respCache[rawURL]
-	cacheMu.Unlock()
+func (r *redditRequest) fetchBytes(rawURL string) ([]byte, error) {
+	r.cache.Lock()
+	cached := r.cache.entries[rawURL]
+	r.cache.Unlock()
 
 	var lastErr error
 	for attempt := 0; attempt < 6; attempt++ {
 		if attempt > 0 {
-			time.Sleep(backoff(attempt))
+			if err := waitForRetry(r.ctx, backoff(attempt)); err != nil {
+				return nil, err
+			}
 		}
 
-		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		req, err := http.NewRequestWithContext(r.ctx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			return nil, err
 		}
 		req.Header.Set("User-Agent", browserUA)
 		req.Header.Set("Accept", "application/atom+xml, text/xml, */*")
-		// Ride your logged-in browser session for its higher rate budget. The
-		// cookie is read fresh each attempt so a mid-flight renewal takes effect.
-		if cookie := currentCookie(); cookie != "" {
-			req.Header.Set("Cookie", cookie)
-		}
 		if cached.etag != "" {
 			req.Header.Set("If-None-Match", cached.etag)
 		}
@@ -139,8 +155,11 @@ func fetchBytes(rawURL string) ([]byte, error) {
 			req.Header.Set("If-Modified-Since", cached.lastMod)
 		}
 
-		resp, err := httpClient.Do(req)
+		resp, err := doReddit(req, r.session.Cookie)
 		if err != nil {
+			if r.ctx.Err() != nil || errors.Is(err, errThreadURL) {
+				return nil, err
+			}
 			lastErr = err
 			continue
 		}
@@ -159,20 +178,28 @@ func fetchBytes(rawURL string) ([]byte, error) {
 				lastMod: resp.Header.Get("Last-Modified"),
 				body:    body,
 			}
-			cacheMu.Lock()
-			respCache[rawURL] = cached
-			cacheMu.Unlock()
+			r.cache.Lock()
+			if r.ctx.Err() == nil {
+				r.cache.entries[rawURL] = cached
+			}
+			r.cache.Unlock()
 			return body, nil
 		case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode >= 500:
 			if d := retryAfter(resp.Header.Get("Retry-After")); d > 0 {
-				time.Sleep(d)
+				if err := waitForRetry(r.ctx, d); err != nil {
+					return nil, err
+				}
 			}
 			lastErr = fmt.Errorf("reddit busy (%s)", resp.Status)
 			continue
 		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
 			// Likely a missing/stale session — try to (re)acquire one from the
 			// browser and retry immediately; otherwise surface the error.
-			if changed, _ := renewCookie(); changed {
+			if r.ctx.Err() != nil {
+				return nil, r.ctx.Err()
+			}
+			if header := renewCookie(r.session.Username, r.session.Cookie); header != "" {
+				r.session.Cookie = header
 				continue // silently rode a fresh browser session; retry
 			}
 			return nil, errAuth // expired and unrenewable — prompt re-auth
@@ -233,9 +260,9 @@ func cleanSubreddit(s string) string {
 
 // rssURL turns a thread URL or bare path into its Atom feed URL.
 func rssURL(raw string) string {
-	path := strings.TrimSpace(raw)
-	if u, err := url.Parse(path); err == nil && u.Host != "" {
-		path = u.Path
+	path := threadPath(raw)
+	if path == "" {
+		return ""
 	}
 	path = strings.TrimSuffix(path, "/")
 	path = strings.TrimSuffix(path, ".rss")
@@ -286,13 +313,16 @@ var listSorts = []listSort{sortHot, sortNew, sortRising, sortTop}
 
 // fetchThreads lists a subreddit's posts in the given sort order. It prefers
 // JSON (pins + comment counts) and falls back to RSS when JSON is blocked.
-func fetchThreads(subreddit string, sort listSort) ([]thread, error) {
+func (r *redditRequest) fetchThreads(subreddit string, sort listSort) ([]thread, error) {
 	sub := cleanSubreddit(subreddit)
-	ts, jerr := fetchThreadsJSON(sub, sort)
+	ts, jerr := r.fetchThreadsJSON(sub, sort)
 	if jerr == nil && len(ts) > 0 {
 		return ts, nil
 	}
-	ts, err := fetchThreadsRSS(sub, sort)
+	if err := r.ctx.Err(); err != nil {
+		return nil, err
+	}
+	ts, err := r.fetchThreadsRSS(sub, sort)
 	if errors.Is(err, errNotFound) {
 		// Reddit now 404s RSS even for real subreddits, so a 404 here only means
 		// "no such subreddit" if JSON said so too; otherwise JSON's error is the
@@ -320,8 +350,8 @@ func threadsJSONURL(sub string, sort listSort) string {
 	return u
 }
 
-func fetchThreadsJSON(sub string, sort listSort) ([]thread, error) {
-	body, err := fetchBytes(threadsJSONURL(sub, sort))
+func (r *redditRequest) fetchThreadsJSON(sub string, sort listSort) ([]thread, error) {
+	body, err := r.fetchBytes(threadsJSONURL(sub, sort))
 	if err != nil {
 		return nil, err
 	}
@@ -368,8 +398,8 @@ func threadsRSSURL(sub string, sort listSort) string {
 	return u
 }
 
-func fetchThreadsRSS(sub string, sort listSort) ([]thread, error) {
-	body, err := fetchBytes(threadsRSSURL(sub, sort))
+func (r *redditRequest) fetchThreadsRSS(sub string, sort listSort) ([]thread, error) {
+	body, err := r.fetchBytes(threadsRSSURL(sub, sort))
 	if err != nil {
 		return nil, err
 	}
@@ -529,9 +559,9 @@ func isEmojiCluster(runes []rune) bool {
 // comments last so the live feed streams the newest edge; limit=200 caps the
 // fetch so a huge thread stays cheap.
 func jsonURL(raw string) string {
-	path := strings.TrimSpace(raw)
-	if u, err := url.Parse(path); err == nil && u.Host != "" {
-		path = u.Path
+	path := threadPath(raw)
+	if path == "" {
+		return ""
 	}
 	path = strings.TrimSuffix(path, "/")
 	path = strings.TrimSuffix(path, ".json")
@@ -554,8 +584,7 @@ func fetchUsernameFor(cookie string) (name string, reached bool) {
 		return "", false
 	}
 	req.Header.Set("User-Agent", browserUA)
-	req.Header.Set("Cookie", cookie)
-	resp, err := httpClient.Do(req)
+	resp, err := doReddit(req, cookie)
 	if err != nil {
 		return "", false // couldn't reach reddit — unknown, not "anonymous"
 	}
@@ -580,18 +609,21 @@ func fetchUsernameFor(cookie string) (name string, reached bool) {
 	return me.Data.Name, true
 }
 
-// fetchUsername resolves the username for the currently-active cookie.
-func fetchUsername() (string, bool) { return fetchUsernameFor(currentCookie()) }
-
 // fetchComments pulls a thread's OP and comments, preferring JSON (score +
 // parent_id for threading, plus the OP submission) and falling back to RSS when
 // JSON is blocked. The post is nil on the RSS path (RSS carries no OP body).
-func fetchComments(threadRef string) (*post, []comment, error) {
-	p, cs, jerr := fetchCommentsJSON(threadRef)
+func (r *redditRequest) fetchComments(threadRef string) (*post, []comment, error) {
+	if threadPath(threadRef) == "" {
+		return nil, nil, errThreadURL
+	}
+	p, cs, jerr := r.fetchCommentsJSON(threadRef)
 	if jerr == nil && len(cs) > 0 {
 		return p, cs, nil
 	}
-	cs, err := fetchCommentsRSS(threadRef)
+	if err := r.ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	cs, err := r.fetchCommentsRSS(threadRef)
 	if errors.Is(err, errNotFound) {
 		// As with listings, an RSS 404 is only trustworthy when JSON agrees.
 		if jerr != nil && !errors.Is(jerr, errNotFound) {
@@ -602,8 +634,8 @@ func fetchComments(threadRef string) (*post, []comment, error) {
 	return nil, cs, err
 }
 
-func fetchCommentsJSON(threadRef string) (*post, []comment, error) {
-	body, err := fetchBytes(jsonURL(threadRef))
+func (r *redditRequest) fetchCommentsJSON(threadRef string) (*post, []comment, error) {
+	body, err := r.fetchBytes(jsonURL(threadRef))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -661,8 +693,8 @@ func parseThreadJSON(body []byte) (*post, []comment, error) {
 }
 
 // fetchCommentsRSS pulls a thread's comments via RSS, oldest-first.
-func fetchCommentsRSS(threadRef string) ([]comment, error) {
-	body, err := fetchBytes(rssURL(threadRef))
+func (r *redditRequest) fetchCommentsRSS(threadRef string) ([]comment, error) {
+	body, err := r.fetchBytes(rssURL(threadRef))
 	if err != nil {
 		return nil, err
 	}

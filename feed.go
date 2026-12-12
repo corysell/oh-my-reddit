@@ -11,6 +11,8 @@ import (
 // --- transitions -----------------------------------------------------------
 
 func (m *model) startFeed(url, title, sub string, live bool) {
+	m.stopFetch()
+	m.feedGen++
 	m.screen = screenFeed
 	m.url = url
 	m.title = title
@@ -55,15 +57,17 @@ func (m *model) startFeed(url, title, sub string, live bool) {
 // pollReleaseCmds (re)starts the poll + release timers for the current loop
 // generation, plus a live poll when the feed is live. Callers tag m.loopGen
 // first and append their own extras (narration, demo chatter).
-func (m model) pollReleaseCmds() []tea.Cmd {
-	cmds := []tea.Cmd{pollEvery(m.interval, m.loopGen), releaseEvery(releaseFast, m.loopGen)}
+func (m *model) pollReleaseCmds() []tea.Cmd {
+	cmds := []tea.Cmd{releaseEvery(releaseFast, m.loopGen)}
 	if m.live {
-		cmds = append(cmds, pollCmd(m.url))
+		cmds = append(cmds, m.pollCmd())
+	} else {
+		cmds = append(cmds, pollEvery(m.interval, m.loopGen))
 	}
 	return cmds
 }
 
-func (m model) feedCmds() tea.Cmd {
+func (m *model) feedCmds() tea.Cmd {
 	cmds := m.pollReleaseCmds()
 	if c := m.narrateStart(); c != nil {
 		cmds = append(cmds, c)

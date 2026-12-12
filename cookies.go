@@ -35,9 +35,6 @@ import (
 // macOS Keychain prompt can appear.
 
 var (
-	cookieMu     sync.RWMutex
-	redditCookie string
-
 	// renew is single-flighted and rate-limited: a burst of 403s (or startup)
 	// must trigger at most one browser read per cooldown, since reading Chrome's
 	// store can pop a macOS Keychain prompt.
@@ -48,21 +45,10 @@ var (
 
 const renewCooldown = 45 * time.Second
 
-func currentCookie() string {
-	cookieMu.RLock()
-	defer cookieMu.RUnlock()
-	return redditCookie
-}
-
-func setCookie(v string) {
-	cookieMu.Lock()
-	redditCookie = strings.TrimSpace(v)
-	cookieMu.Unlock()
-}
-
 // sessionFile is the on-disk shape of the cached session.
 type sessionFile struct {
-	Cookie string `json:"cookie"`
+	Cookie   string `json:"cookie"`
+	Username string `json:"username,omitempty"`
 }
 
 // sessionPath is the cached-session file, in the user config dir alongside
@@ -75,24 +61,18 @@ func sessionPath() string {
 	return filepath.Join(dir, "oh-my-reddit", "session.json")
 }
 
-// initCookie seeds the in-memory cookie from the cached session, if any.
-func initCookie() {
-	p := sessionPath()
-	if p == "" {
-		return
+func loadSession() sessionFile {
+	var session sessionFile
+	data, err := os.ReadFile(sessionPath())
+	if err != nil || json.Unmarshal(data, &session) != nil {
+		return sessionFile{}
 	}
-	data, err := os.ReadFile(p)
-	if err != nil {
-		return
-	}
-	var s sessionFile
-	if json.Unmarshal(data, &s) == nil {
-		setCookie(s.Cookie)
-	}
+	session.Cookie = strings.TrimSpace(session.Cookie)
+	return session
 }
 
 // saveCookie caches the session (0600, dir 0700) so relaunch skips re-auth.
-func saveCookie(v string) {
+func saveCookie(session sessionFile) {
 	p := sessionPath()
 	if p == "" {
 		return
@@ -100,7 +80,7 @@ func saveCookie(v string) {
 	if os.MkdirAll(filepath.Dir(p), 0o700) != nil {
 		return
 	}
-	data, err := json.Marshal(sessionFile{Cookie: strings.TrimSpace(v)})
+	data, err := json.Marshal(session)
 	if err != nil {
 		return
 	}
@@ -114,14 +94,15 @@ func clearSavedCookie() {
 	}
 }
 
-// renewCookie tries to (re)acquire a reddit session from the browser. It's
-// single-flighted and rate-limited. Returns whether the cookie changed and which
-// browser it came from. Safe to call concurrently and from any goroutine.
-func renewCookie() (changed bool, source string) {
+// Only the UI commits a replacement after checking that the request is current.
+func renewCookie(username, previous string) string {
+	if username == "" {
+		return ""
+	}
 	renewMu.Lock()
 	if renewing || (!lastRenew.IsZero() && time.Since(lastRenew) < renewCooldown) {
 		renewMu.Unlock()
-		return false, ""
+		return ""
 	}
 	renewing = true
 	renewMu.Unlock()
@@ -132,13 +113,17 @@ func renewCookie() (changed bool, source string) {
 		renewMu.Unlock()
 	}()
 
-	header, src := detectRedditCookie()
-	if header == "" || header == currentCookie() {
-		return false, "" // nothing found, or the same (already-stale) cookie
+	accounts, _, _ := detectRedditAccounts()
+	return replacementCookie(accounts, username, previous)
+}
+
+func replacementCookie(accounts []account, username, previous string) string {
+	for _, a := range accounts {
+		if username != "" && strings.EqualFold(a.username, username) && a.header != previous && a.header != "" {
+			return a.header
+		}
 	}
-	setCookie(header)
-	saveCookie(header)
-	return true, src
+	return ""
 }
 
 // account is one logged-in reddit session found in a browser.
@@ -189,16 +174,6 @@ func detectRedditAccounts() (accounts []account, checked []string, reached bool)
 		return accounts[i].source < accounts[j].source
 	})
 	return accounts, checked, reached
-}
-
-// detectRedditCookie returns a single best session — used by the automatic
-// stale-cookie renewal (the 403 path), where we just need any valid session.
-func detectRedditCookie() (header, source string) {
-	accounts, _, _ := detectRedditAccounts()
-	if len(accounts) == 0 {
-		return "", ""
-	}
-	return accounts[0].header, accounts[0].source
 }
 
 // checkedBrowsers lists the real (on-disk) browser stores examined, counting

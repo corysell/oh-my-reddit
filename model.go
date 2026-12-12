@@ -120,7 +120,7 @@ type narrateDoneMsg struct{ gen int }
 
 // aiSpokeDoneMsg fires when an AI summary/answer finishes being read aloud, so
 // narration can resume.
-type aiSpokeDoneMsg struct{}
+type aiSpokeDoneMsg struct{ gen int }
 type batchMsg struct {
 	post     *post
 	comments []comment
@@ -136,7 +136,10 @@ type aiErrMsg struct{ err error }
 
 // voiceErrMsg fires when `say` fails to start (e.g. no audio device): the user
 // turned voice on but would hear nothing, so we notify and disable it.
-type voiceErrMsg struct{ err error }
+type voiceErrMsg struct {
+	gen int
+	err error
+}
 
 // updateMsg carries a newer released version found by the background check.
 type updateMsg struct{ latest string }
@@ -147,17 +150,26 @@ type opImageMsg struct {
 	img image.Image
 }
 type authResultMsg struct {
+	gen      int
 	accounts []account
 	checked  []string
 	reached  bool // false if reddit was unreachable during the scan (vs nobody logged in)
 }
 type usernameMsg struct {
+	gen     int
 	name    string
 	reached bool // whether reddit actually answered (vs a network blip)
 }
 
 type model struct {
-	screen screen
+	screen          screen
+	session         sessionFile
+	sessionGen      int
+	sessionRejected bool // wait for the active request to finish a possible renewal
+	scanGen         int
+	feedGen         int
+	fetch           *redditRequest
+	cache           *responseCache
 
 	// input screen
 	input       textinput.Model
@@ -252,7 +264,9 @@ type model struct {
 	width, height int
 }
 
-func newModel() model {
+func newModel() model { return newModelWithSession(sessionFile{}) }
+
+func newModelWithSession(session sessionFile) model {
 	sp := spinner.New()
 	sp.Spinner = spinner.Dot
 	sp.Style = lipgloss.NewStyle().Foreground(colAccent)
@@ -271,6 +285,8 @@ func newModel() model {
 
 	subs, threads := loadRecents()
 	m := model{
+		session:       session,
+		cache:         newResponseCache(),
 		screen:        screenInput,
 		input:         ti,
 		authInput:     ci,
@@ -293,7 +309,7 @@ func newModel() model {
 	// Gate on auth: when no session cookie is known yet, show the (idle) auth
 	// screen first so the user can choose to connect — detection is on demand,
 	// not automatic. Demo needs no network, so it skips straight through.
-	if currentCookie() == "" && m.startArg != "demo" {
+	if m.session.Cookie == "" && m.startArg != "demo" {
 		m.screen = screenAuth
 	} else {
 		m.initCmd = m.routeFromArg(m.startArg)
@@ -314,6 +330,12 @@ func (m *model) routeFromArg(arg string) tea.Cmd {
 		m.startFeed("", sampleThreadTitle, sampleSubreddit, false)
 		return m.feedCmds()
 	case isURL(arg):
+		if threadPath(arg) == "" {
+			m.screen = screenInput
+			m.err = errThreadURL
+			return textinput.Blink
+		}
+
 		m.startFeed(arg, "loading thread…", "live", true)
 		return m.feedCmds()
 	case arg != "":
@@ -321,12 +343,13 @@ func (m *model) routeFromArg(arg string) tea.Cmd {
 		// Reset list state; don't save to recents yet (only after the fetch
 		// confirms the subreddit exists, via threadsMsg).
 		m.screen = screenList
+		m.resorting = false
 		m.loading = true
 		m.threads, m.results = nil, nil
 		m.filter = ""
 		m.cursor, m.listOffset = 0, 0
 		m.err = nil
-		return fetchThreadsCmd(m.subreddit, m.listSort)
+		return m.fetchThreadsCmd()
 	default:
 		m.screen = screenInput
 		return textinput.Blink
@@ -335,7 +358,9 @@ func (m *model) routeFromArg(arg string) tea.Cmd {
 
 // resetToAuthIdle drops any feed timers and shows the connect screen's idle menu.
 func (m *model) resetToAuthIdle() {
+	m.stopFetch()
 	m.loopGen++
+	m.scanGen++
 	m.paused = false
 	m.screen = screenAuth
 	m.authMode = authIdle
@@ -345,32 +370,41 @@ func (m *model) resetToAuthIdle() {
 	m.authAccounts = nil
 }
 
-// logout drops the active session (held in memory only) and returns to the
-// connect screen's idle menu.
-func (m *model) logout() {
-	setCookie("")
-	clearSavedCookie()
-	m.username = ""
-	m.resetToAuthIdle()
+func (m *model) setSession(s sessionFile) {
+	m.sessionGen++
+	m.sessionRejected = false
+	m.session = s
+	m.username = s.Username
+	m.cache = newResponseCache()
+	saveCookie(s)
 }
 
-// promptReauth drops a dead/anonymous session and returns to the connect screen
-// with the "expired" notice, so we never keep browsing without a real session.
-func (m *model) promptReauth() {
+func (m *model) logout() {
 	m.haltSpeech()
-	setCookie("")
+	m.resetToAuthIdle()
+	m.sessionGen++
+	m.sessionRejected = false
+	m.session = sessionFile{}
+	m.cache = newResponseCache()
 	clearSavedCookie()
 	m.username = ""
+	m.initCmd = nil
+	m.authInput.Reset()
+	m.threads, m.results = nil, nil
 	m.err = nil
-	m.resetToAuthIdle()  // stops the loops and shows the idle connect screen
-	m.authExpired = true // ...but this path wants the "expired" notice set
+}
+
+func (m *model) promptReauth() {
+	m.logout()
+	m.authExpired = true
 }
 
 // backToInput goes to the input screen — or, when there's no session, back to
 // the connect screen, so an anonymous user (e.g. leaving the demo) never lands
 // on the browse UI.
 func (m *model) backToInput() tea.Cmd {
-	if currentCookie() == "" {
+	m.stopFetch()
+	if m.session.Cookie == "" {
 		m.resetToAuthIdle()
 		return nil
 	}

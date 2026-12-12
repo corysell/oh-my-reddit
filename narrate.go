@@ -172,7 +172,7 @@ func stopSay() {
 func narrateSay(text string, gen int) tea.Cmd {
 	return func() tea.Msg {
 		if err := runSay(text); err != nil {
-			return voiceErrMsg{err}
+			return voiceErrMsg{gen, err}
 		}
 		return narrateDoneMsg{gen}
 	}
@@ -204,13 +204,13 @@ func narrateText(body string) string {
 // aiSpeakCmd reads an AI card aloud (unless voice is off) and always reports
 // aiSpokeDoneMsg when finished, so narration can resume afterward.
 func (m model) aiSpeakCmd(text string) tea.Cmd {
-	on := m.voice
+	on, gen := m.voice, m.narrateGen
 	return func() tea.Msg {
 		if on {
 			if err := runSay(text); err != nil {
-				return voiceErrMsg{err}
+				return voiceErrMsg{gen, err}
 			}
 		}
-		return aiSpokeDoneMsg{}
+		return aiSpokeDoneMsg{gen}
 	}
 }

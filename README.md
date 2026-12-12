@@ -45,7 +45,7 @@ oh-my-reddit https://www.reddit.com/r/soccer/comments/<id>/...   # open one thre
 
 Reddit throttles anonymous access hard (lots of `429` and `403`), so you need to be logged in. The first time you run it (unless you pass `demo`) you get a connect screen. Press `enter` and it finds a logged-in reddit session in your browser (Chrome, Brave, Edge, Vivaldi, Safari, Firefox, across all profiles) and reuses it, no copy and paste. If auto-detect comes up empty, you can paste one by hand: on reddit.com (logged in), open DevTools, and from the Network tab copy any request's full `Cookie:` header.
 
-The session is cached locally, so later launches skip this screen. If more than one session is found, whether different accounts or the same account across browsers, you choose which to use. If it expires, oh-my-reddit refreshes it from your browser when it can, or sends you back here to reconnect. Press `ctrl+l` to log out anytime.
+The session is cached locally, so later launches skip this screen. If more than one session is found, whether different accounts or the same account across browsers, you choose which to use. If it expires, oh-my-reddit looks for a fresh browser session for the same Reddit username. If it can't confirm a match, it asks you to reconnect. Older session files still work and gain a username after verification. Press `ctrl+l` to log out anytime.
 
 ### macOS notes
 
@@ -53,7 +53,7 @@ The session is cached locally, so later launches skip this screen. If more than 
 - **Safari**: your terminal needs Full Disk Access (System Settings, Privacy & Security, Full Disk Access).
 - **Firefox**: works with no prompt.
 
-The session cookie is treated like a password: it's stored in your config dir with owner-only permissions, never in `.env` or the repo.
+The app sends your session only to `https://www.reddit.com` and `https://oauth.reddit.com`, including on redirects. The session cookie is treated like a password: it's stored in your config dir with owner-only permissions, never in `.env` or the repo.
 
 ## AI features (optional)
 
@@ -93,7 +93,7 @@ say "oh my reddit"
 ## How it works
 
 - **No OAuth, no app registration.** Comments come from a thread's JSON endpoint on `oauth.reddit.com` (`?sort=new`, reached with your browser session cookie), which carries scores and `parent_id` for replies. If JSON is blocked it falls back to the RSS feed (flat, no scores). Subreddit listings work the same way.
-- **Polling.** The feed polls every 10 seconds. It uses conditional requests (`If-None-Match` and `If-Modified-Since`) so Reddit can answer `304 Not Modified` when nothing changed, which is cheap and less likely to get throttled. On `429` or `5xx` it honors `Retry-After` and backs off with jitter.
+- **Polling.** The feed normally polls every 10 seconds. Only one poll runs at a time. Pressing `r` uses the current request if one is running. Pausing or leaving the feed cancels the poll and any retry delay. It uses conditional requests (`If-None-Match` and `If-Modified-Since`) so Reddit can answer `304 Not Modified` when nothing changed, which is cheap and less likely to get throttled. On `429` or `5xx` it honors `Retry-After` and backs off with jitter.
 - **Graceful streaming.** New comments are queued and released one at a time, each fading in, instead of dumping all at once.
 - **Live votes.** Each poll refreshes every visible comment's score.
 - **Activity sparkline.** The status bar shows a 14-bar sparkline of comments per 30 seconds. The buckets are fixed wall-clock slices, so past bars stay put and the window steps left every 30 seconds. The sparkline and the comments-per-minute rate count every fetched comment, including ones still queued, and the rate measures the minute ending at the newest comment because Reddit's listing runs about half a minute behind.

@@ -160,10 +160,10 @@ func resetTerminalBG() { fmt.Print("\x1b]111\a") }
 
 func main() {
 	loadDotEnv()
-	initCookie() // load the cached reddit session, if any
+	session := loadSession()
 	setTerminalBG()
 	// No mouse capture: keep the terminal's native text selection and click-to-open links.
-	_, err := tea.NewProgram(newModel(), tea.WithAltScreen()).Run()
+	_, err := tea.NewProgram(newModelWithSession(session), tea.WithAltScreen()).Run()
 	resetTerminalBG()               // restore the user's background before we hand the terminal back
 	fmt.Print(ansi.SetModeAutoWrap) // View turns autowrap off; the shell needs it back on
 	if err != nil {

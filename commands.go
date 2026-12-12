@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
@@ -11,8 +12,8 @@ func (m model) Init() tea.Cmd {
 	if m.initCmd != nil {                                                  // nil on the auth screen — detection is user-triggered
 		cmds = append(cmds, m.initCmd)
 	}
-	if currentCookie() != "" { // already authed (env/.env) — resolve the username
-		cmds = append(cmds, usernameCmd())
+	if m.session.Cookie != "" { // cached session — resolve the username
+		cmds = append(cmds, m.usernameCmd())
 	}
 	return tea.Batch(cmds...)
 }
@@ -47,24 +48,63 @@ func releaseEvery(d time.Duration, gen int) tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg { return releaseMsg{gen} })
 }
 
-func pollCmd(url string) tea.Cmd {
-	return func() tea.Msg {
-		p, cs, err := fetchComments(url)
-		if err != nil {
-			return errMsg{err}
-		}
-		return batchMsg{post: p, comments: cs}
+// The request pointer doubles as an identity token. A canceled request
+// can still finish, but its result no longer belongs to the current screen.
+type fetchResult struct {
+	request *redditRequest
+	msg     tea.Msg
+}
+
+func (m *model) stopFetch() {
+	if m.fetch != nil {
+		m.fetch.cancel()
+		m.fetch = nil
 	}
 }
 
-func fetchThreadsCmd(sub string, sort listSort) tea.Cmd {
-	return func() tea.Msg {
-		ts, err := fetchThreads(sub, sort)
-		if err != nil {
-			return errMsg{err}
-		}
-		return threadsMsg(ts)
+func (m *model) beginFetch() *redditRequest {
+	m.stopFetch()
+	ctx, cancel := context.WithCancel(context.Background())
+	m.fetch = &redditRequest{ctx: ctx, cancel: cancel, session: m.session, cache: m.cache, started: time.Now()}
+	return m.fetch
+}
+
+func (m *model) pollCmd() tea.Cmd {
+	if m.fetch != nil {
+		return nil
 	}
+	r := m.beginFetch()
+	url := m.url
+	return func() tea.Msg {
+		p, cs, err := r.fetchComments(url)
+		if err != nil {
+			return fetchResult{r, errMsg{err}}
+		}
+		return fetchResult{r, batchMsg{post: p, comments: cs}}
+	}
+}
+
+func (m *model) fetchThreadsCmd() tea.Cmd {
+	r := m.beginFetch()
+	sub, sort := m.subreddit, m.listSort
+	return func() tea.Msg {
+		ts, err := r.fetchThreads(sub, sort)
+		if err != nil {
+			return fetchResult{r, errMsg{err}}
+		}
+		return fetchResult{r, threadsMsg(ts)}
+	}
+}
+
+// AI and image work survives a poll refresh but belongs to just one feed.
+type feedResult struct {
+	gen int
+	msg tea.Msg
+}
+
+func (m model) inFeed(cmd tea.Cmd) tea.Cmd {
+	gen := m.feedGen
+	return func() tea.Msg { return feedResult{gen, cmd()} }
 }
 
 // summarizeCmd wraps summarizeSentiment as a tea.Cmd, mapping errors to aiErrMsg.
@@ -92,17 +132,18 @@ func askCmd(sub, title, opBody, question string, bodies, prior []string) tea.Cmd
 
 // detectCookieCmd runs the browser-session lookup off the UI thread (it can take
 // a few seconds and may pop a Keychain prompt) and reports every account found.
-func detectCookieCmd() tea.Cmd {
+func detectCookieCmd(gen int) tea.Cmd {
 	return func() tea.Msg {
 		accounts, checked, reached := detectRedditAccounts()
-		return authResultMsg{accounts: accounts, checked: checked, reached: reached}
+		return authResultMsg{gen: gen, accounts: accounts, checked: checked, reached: reached}
 	}
 }
 
 // usernameCmd resolves the active cookie's reddit username for the UI.
-func usernameCmd() tea.Cmd {
+func (m model) usernameCmd() tea.Cmd {
+	cookie, gen := m.session.Cookie, m.sessionGen
 	return func() tea.Msg {
-		name, reached := fetchUsername()
-		return usernameMsg{name: name, reached: reached}
+		name, reached := fetchUsernameFor(cookie)
+		return usernameMsg{gen: gen, name: name, reached: reached}
 	}
 }

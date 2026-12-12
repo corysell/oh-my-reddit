@@ -65,6 +65,37 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case feedResult:
+		if m.screen != screenFeed || msg.gen != m.feedGen {
+			return m, nil
+		}
+		return m.Update(msg.msg)
+
+	case fetchResult:
+		if m.fetch == nil || msg.request != m.fetch {
+			return m, nil
+		}
+		m.stopFetch()
+		if msg.request.session.Cookie != m.session.Cookie {
+			m.setSession(msg.request.session)
+		}
+		if m.sessionRejected {
+			m.promptReauth()
+			return m, nil
+		}
+		next, cmd := m.Update(msg.msg)
+		n := next.(model)
+		if n.screen == screenFeed && n.live && !n.paused {
+			// Preserve start-to-start cadence for quick responses. After a slow
+			// request, allow a full interval before trying again.
+			delay := n.interval - time.Since(msg.request.started)
+			if delay <= 0 {
+				delay = n.interval
+			}
+			cmd = tea.Batch(cmd, pollEvery(delay, n.loopGen))
+		}
+		return n, cmd
+
 	case threadsMsg:
 		m.loading = false
 		m.resorting = false
@@ -97,6 +128,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.appendAICard("asked: "+truncate(msg.question, 60), msg.text)
 
 	case aiSpokeDoneMsg:
+		if msg.gen != m.narrateGen || m.screen != screenFeed {
+			return m, nil
+		}
 		m.beginBandRelease() // fade the card's band out smoothly
 		return m, m.resumeNarration()
 
@@ -106,6 +140,9 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.resumeNarration() // AI failed (no speech coming); bring narration back
 
 	case voiceErrMsg:
+		if msg.gen != m.narrateGen || m.screen != screenFeed {
+			return m, nil
+		}
 		// `say` couldn't start: tell the user once and turn voice off (in-session,
 		// not persisted) so we don't keep reading to silence.
 		m.voice = false
@@ -132,7 +169,6 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case errMsg:
 		m.loading = false
 		m.resorting = false
-		m.summarizing = false
 		if errors.Is(msg.err, errAuth) {
 			// Session expired and couldn't be refreshed — prompt re-auth instead
 			// of leaving a loader spinning forever.
@@ -144,13 +180,13 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// a silently-expired session degrades to anonymous, rate-limited browsing.
 		// If we hold a cookie, quietly re-verify it; usernameMsg prompts re-auth
 		// only on a definitive "you're logged out", so a busy server won't boot us.
-		if currentCookie() != "" {
-			return m, usernameCmd()
+		if m.session.Cookie != "" {
+			return m, m.usernameCmd()
 		}
 		return m, nil
 
 	case authResultMsg:
-		if m.authMode != authSearching {
+		if m.screen != screenAuth || msg.gen != m.scanGen || m.authMode != authSearching {
 			return m, nil // user cancelled (esc) before the result arrived
 		}
 		m.authMode = authIdle
@@ -166,14 +202,30 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil // 0 found → failure options; >0 → the picker
 
 	case usernameMsg:
+		if msg.gen != m.sessionGen || m.session.Cookie == "" {
+			return m, nil
+		}
 		if msg.name != "" {
+			if m.session.Username != "" && !strings.EqualFold(m.session.Username, msg.name) {
+				m.promptReauth()
+				return m, nil
+			}
+			if m.session.Username == "" {
+				m.session.Username = msg.name
+				saveCookie(m.session)
+			}
 			m.username = msg.name
 			return m, nil
 		}
 		// Cookie present but reddit says we're not logged in → the cached session
 		// is anonymous/expired. Don't browse anonymously — prompt re-auth. (A
 		// network blip leaves reached=false, so we don't false-trigger.)
-		if msg.reached && currentCookie() != "" && m.screen != screenAuth {
+		if msg.reached && m.screen != screenAuth {
+			if m.fetch != nil {
+				// A concurrent 401 may already be refreshing this account.
+				m.sessionRejected = true
+				return m, nil
+			}
 			m.promptReauth()
 		}
 		return m, nil
@@ -183,7 +235,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil // stale, off-screen, or paused
 		}
 		if m.live {
-			return m, tea.Batch(pollCmd(m.url), pollEvery(m.interval, m.loopGen))
+			return m, m.pollCmd()
 		}
 		sc := demoArc[m.demoBeat%len(demoArc)] // walk the match arc, looping
 		m.demoBeat++
@@ -253,9 +305,11 @@ func (m model) handleAuthKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		switch msg.String() {
 		case "enter":
 			if v := strings.TrimSpace(m.authInput.Value()); v != "" {
-				setCookie(v)
-				saveCookie(v)
-				return m, m.routeFromArg(m.startArg)
+				m.setSession(sessionFile{Cookie: v})
+				m.authInput.Reset()
+				m.authMode = authIdle
+				cmd := m.routeFromArg(m.startArg)
+				return m, tea.Batch(cmd, m.usernameCmd())
 			}
 			m.authMode = authIdle
 			m.authInput.Blur()
@@ -289,9 +343,8 @@ func (m model) handleAuthKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.authCursor = min(len(m.authAccounts)-1, m.authCursor+1)
 		case "enter":
 			a := m.authAccounts[m.authCursor]
-			setCookie(a.header)
-			saveCookie(a.header)
-			m.username = a.username
+			m.setSession(sessionFile{Cookie: a.header, Username: a.username})
+			m.authAccounts = nil
 			m.authMode = authIdle
 			return m, m.routeFromArg(m.startArg)
 		case "esc":
@@ -305,9 +358,10 @@ func (m model) handleAuthKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.authMode = authSearching
 		m.authTried = true
-		m.authExpired = false       // a fresh attempt clears the expired notice
-		m.authUnreached = false     // ...and the "couldn't reach reddit" notice
-		return m, detectCookieCmd() // find a session in the browser (on demand)
+		m.authExpired = false   // a fresh attempt clears the expired notice
+		m.authUnreached = false // ...and the "couldn't reach reddit" notice
+		m.scanGen++
+		return m, detectCookieCmd(m.scanGen) // find a session in the browser (on demand)
 	case "o":
 		_ = openBrowser("https://www.reddit.com/login/") // best-effort; user can open it manually
 	case "p":
@@ -392,7 +446,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.cycleListSort(dir)
 			m.resorting = true
 			m.err = nil
-			return m, fetchThreadsCmd(m.subreddit, m.listSort)
+			return m, m.fetchThreadsCmd()
 		case "enter":
 			if len(m.results) > 0 {
 				t := m.results[m.cursor]
@@ -481,7 +535,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.aiLoadLabel = "thinking…"
 				m.suspendNarrationForAI() // pause narration; it resumes after the answer is spoken
 				m.refreshFeed()
-				return m, askCmd(m.subreddit, m.title, m.opContext(), q, m.recentBodies(120), m.recentAskedQA(120))
+				return m, m.inFeed(askCmd(m.subreddit, m.title, m.opContext(), q, m.recentBodies(120), m.recentAskedQA(120)))
 			case "esc":
 				m.feedMode = feedIdle
 				m.askQuery = ""
@@ -504,10 +558,16 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.setFeedQuery("")
 				return m, nil
 			}
+			m.stopFetch()
 			m.haltSpeech() // stop any narration/summary audio when leaving the thread
 			if len(m.threads) > 0 {
 				m.screen = screenList
 				m.err = nil
+				// Opening a thread while sorting cancels the listing request.
+				// Finish the selected sort on return, so the list stays usable.
+				if m.resorting {
+					return m, m.fetchThreadsCmd()
+				}
 				return m, nil
 			}
 			m.err = nil
@@ -532,7 +592,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.opImageURL = m.op.link
 				m.opImage = nil
 				m.opImageLoading = true
-				cmd = fetchOPImageCmd(m.op.link)
+				cmd = m.inFeed(fetchOPImageCmd(m.op.link))
 			}
 			m.cacheOPImage() // (re)render at the current width; no-op while loading
 			m.syncOPModal()
@@ -547,7 +607,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.aiLoadLabel = "reading the room…"
 			m.suspendNarrationForAI() // pause narration; it resumes after the summary is spoken
 			m.refreshFeed()
-			return m, summarizeCmd(m.subreddit, m.title, m.opContext(), bodies)
+			return m, m.inFeed(summarizeCmd(m.subreddit, m.title, m.opContext(), bodies))
 		case "a":
 			if !m.aiEnabled || m.summarizing {
 				return m, nil
@@ -586,6 +646,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.paused = !m.paused
 			m.loopGen++ // drop outstanding ticks either way
 			if m.paused {
+				m.stopFetch()
 				return m, nil
 			}
 			return m, tea.Batch(m.pollReleaseCmds()...) // catch up on resume
@@ -604,12 +665,13 @@ func (m model) activateRecent(it inputItem) (tea.Model, tea.Cmd) {
 	if it.isSub {
 		m.subreddit = it.sub // recorded on fetch success (threadsMsg), not here
 		m.screen = screenList
+		m.resorting = false
 		m.loading = true
 		m.threads, m.results = nil, nil
 		m.filter = ""
 		m.cursor, m.listOffset = 0, 0
 		m.err = nil
-		return m, fetchThreadsCmd(it.sub, m.listSort)
+		return m, m.fetchThreadsCmd()
 	}
 	m.recordThread(it.sub, it.url, it.title)
 	m.startFeed(it.url, it.title, "r/"+it.sub, true)
@@ -627,5 +689,6 @@ func (m model) submitInput() (tea.Model, tea.Cmd) {
 
 func isURL(s string) bool {
 	l := strings.ToLower(s)
-	return strings.HasPrefix(l, "http") || strings.Contains(l, "reddit.com")
+	return strings.Contains(l, "://") || strings.HasPrefix(l, "//") || strings.Contains(l, "reddit.com") ||
+		strings.Contains(l, "redd.it/") || strings.HasPrefix(l, "/comments/") || strings.Contains(l, "/comments/")
 }
