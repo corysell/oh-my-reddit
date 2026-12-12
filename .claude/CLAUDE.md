@@ -13,10 +13,12 @@ Reddit gates anonymous access hard (429/403), so the app reuses a logged-in sess
 ```bash
 go run .                 # run it (interactive)
 go run . demo            # offline demo feed (no network, no login)
+go run . --version       # show the module path and build version
 go build -o oh-my-reddit .
 go test ./...            # tests
 gofmt -l .               # formatting check (CI fails if this prints anything)
 go vet ./...
+python3 scripts/release.py v0.2.0  # build archives locally without publishing
 ```
 
 ## Architecture
@@ -44,7 +46,9 @@ go vet ./...
 - `cookies.go`: find and decrypt the Reddit session from the browser
 - `ai.go`: OpenAI client, sentiment and ask prompts
 - `recents.go` / `settings.go`: state persisted under the user config dir
-- `version.go`: build version and the Go-proxy update check
+- `version.go`: build version and Go proxy update checks for github.com/corysell/oh-my-reddit
+- `scripts/release.py`: cross-platform release archives with checksums, README and LICENSE
+- `.github/workflows/release.yml`: runs CI and publishes GitHub Releases for stable version tags
 - `styles.go`: palette, Lip Gloss styles, wordmark gradient
 - `sample.go`: demo comment generator
 

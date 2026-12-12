@@ -162,6 +162,14 @@ func setTerminalBG()   { fmt.Print("\x1b]11;" + string(colBg) + "\a") }
 func resetTerminalBG() { fmt.Print("\x1b]111\a") }
 
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--version" {
+		version := buildVersion()
+		if version == "" {
+			version = "dev"
+		}
+		fmt.Println(repoModule, version)
+		return
+	}
 	loadDotEnv()
 	session := loadSession()
 	setTerminalBG()

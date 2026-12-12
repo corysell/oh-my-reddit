@@ -5,14 +5,24 @@
 Beautiful Reddit threads, live in your terminal.
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/renatoworks/oh-my-reddit/actions/workflows/ci.yml/badge.svg)](https://github.com/renatoworks/oh-my-reddit/actions/workflows/ci.yml)
+[![CI](https://github.com/corysell/oh-my-reddit/actions/workflows/ci.yml/badge.svg)](https://github.com/corysell/oh-my-reddit/actions/workflows/ci.yml)
+
+This fork is maintained by [corysell](https://github.com/corysell). It builds on Renato Costa's [original oh-my-reddit](https://github.com/renatoworks/oh-my-reddit), starting from v0.1.5. The fork's releases begin at v0.2.0 and include fixes for live threads, account renewal, and terminal rendering.
 
 ## Install
 
-You need [Go](https://go.dev/dl/) (1.24 or newer). Install the command straight from the module:
+### Download a binary
+
+Choose an archive from [GitHub Releases](https://github.com/corysell/oh-my-reddit/releases/latest). Windows uses `.zip`. Linux and macOS use `.tar.gz`, with macOS labeled `darwin`. Choose `amd64` for Intel or AMD 64-bit computers and `arm64` for Apple silicon or other 64-bit ARM computers.
+
+Compare the archive's SHA-256 hash with the matching line in `SHA256SUMS`, then extract it and put `oh-my-reddit` (or `oh-my-reddit.exe`) on your PATH. Run `oh-my-reddit --version` to verify the fork and version.
+
+### Install with Go
+
+With [Go](https://go.dev/dl/) 1.24.2 or newer, install the latest tagged version of this fork.
 
 ```sh
-go install github.com/renatoworks/oh-my-reddit@latest
+go install github.com/corysell/oh-my-reddit@latest
 ```
 
 That builds `oh-my-reddit` into your Go bin directory (`~/go/bin` by default). If that folder isn't on your PATH yet, add it (then open a new terminal):
@@ -23,20 +33,27 @@ echo 'export PATH="$PATH:$(go env GOPATH)/bin"' >> ~/.zshrc
 
 Then start it by running `oh-my-reddit`. See [Usage](#usage) to jump straight to a subreddit or thread.
 
-Prefer to work from a clone?
+### Run from a clone
 
 ```sh
-git clone https://github.com/renatoworks/oh-my-reddit
+git clone https://github.com/corysell/oh-my-reddit
 cd oh-my-reddit
 go run .                       # run in place
 go build -o oh-my-reddit .     # or build a one-off binary, then ./oh-my-reddit
 ```
+
+### Switching from the original project
+
+Install this fork once using either method above. Both projects use the same executable name and config directory. Your saved session, recent threads, and voice preference carry over. Check that `oh-my-reddit --version` shows `github.com/corysell/oh-my-reddit` if you have multiple copies on your PATH.
+
+Update notices check this fork through the Go module proxy. Downloaded builds link to GitHub Releases. Go installs show the command to run again. The app never replaces itself.
 
 ## Usage
 
 ```sh
 oh-my-reddit                 # interactive: type a subreddit, a thread URL, or 'demo'
 oh-my-reddit demo            # offline demo feed (no network, no login)
+oh-my-reddit --version       # print the module path and version, then exit
 oh-my-reddit r/soccer        # jump straight to a subreddit's thread list
 oh-my-reddit https://www.reddit.com/r/soccer/comments/<id>/...   # open one thread
 ```
@@ -128,10 +145,12 @@ It's a single `package main` (flat, no subpackages), split by concern:
 | `styles.go` | dark palette, Lip Gloss styles, wordmark gradient |
 | `sample.go` | demo comment generator |
 
+## Building releases
+
+Maintainers can run `python3 scripts/release.py v0.2.0` from a checkout to build all six archives and `SHA256SUMS` under `dist/v0.2.0/`. On Windows, use `python` in place of `python3`. This local build needs Go and Python 3.8 or newer and does not publish anything.
+
+To publish, push the tested commit to the fork's `main` branch, then push its stable `vMAJOR.MINOR.PATCH` tag to the fork. With GitHub Actions enabled, the [release workflow](.github/workflows/release.yml) runs CI on Linux, macOS and Windows before publishing the archives and checksums to GitHub Releases. Each archive includes the executable, this README, and the original MIT license.
+
 ## License
 
-MIT. See [LICENSE](LICENSE).
-
----
-
-Made in [Blueberry](https://meetblueberry.com) 🫐
+Copyright © 2026 Renato Costa. Distributed under the [MIT License](LICENSE).

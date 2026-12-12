@@ -9,15 +9,19 @@ import (
 	"strings"
 )
 
-// updateProxyURL is the Go module proxy endpoint reporting the version that
-// `go install <repoModule>@latest` resolves to. We use the proxy (not the GitHub
-// API) for the update check: it's Go-native, built for scale, and has no
-// per-app rate limit — unauthenticated GitHub is only 60/hour per IP.
+const repoModule = "github.com/corysell/oh-my-reddit"
+
+// The proxy reports the version that go install resolves for this fork.
 const updateProxyURL = "https://proxy.golang.org/" + repoModule + "/@latest"
 
-// buildVersion returns this binary's module version (e.g. "v0.1.1"), or "" for a
-// local/dev build ("(devel)"), where checking for an update doesn't apply.
+// The release workflow sets this for downloadable binaries. Go installs
+// already carry a module version in their build info.
+var releaseVersion string
+
 func buildVersion() string {
+	if releaseVersion != "" {
+		return releaseVersion
+	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
 		return ""

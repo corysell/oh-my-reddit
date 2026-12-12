@@ -125,9 +125,6 @@ func (m model) footerBarCentered(help string) string {
 	return statusStyle.MaxWidth(w).Width(w).Render(inner)
 }
 
-// repoModule is the path users run `go install <path>@latest` to update.
-const repoModule = "github.com/renatoworks/oh-my-reddit"
-
 // updateNotice renders the "a newer version is available" line, centered across
 // the full width, or "" when no newer release is known (the background check
 // sets m.updateLatest only when one exists).
@@ -136,13 +133,16 @@ func (m model) updateNotice() string {
 	if latest == "" {
 		return ""
 	}
-	// Two centered lines: the version on top, the install command below, so the
-	// long command gets its own row instead of overflowing. The command shortens
-	// to a `…@latest` form if even a full row can't hold it (very narrow window).
+	// Match the update instructions to the installation method.
 	top := metaStyle.Render("update available · ") +
 		lipgloss.NewStyle().Foreground(colAccent).Render(latest)
 	cmd := "go install " + repoModule + "@latest"
-	if lipgloss.Width(cmd) > m.width-2 {
+	if releaseVersion != "" {
+		cmd = "https://" + repoModule + "/releases/latest"
+		if lipgloss.Width(cmd) > m.width-2 {
+			cmd = "See GitHub Releases"
+		}
+	} else if lipgloss.Width(cmd) > m.width-2 {
 		cmd = "go install …@latest"
 	}
 	return lipgloss.JoinVertical(lipgloss.Left,

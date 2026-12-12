@@ -1,6 +1,7 @@
 # Compiled binary
 /oh-my-reddit
 /oh-my-reddit.exe
+/dist/
 
 # Secrets: your OpenAI key (the Reddit session is handled in-app). NEVER commit this.
 .env
