@@ -57,9 +57,9 @@ The app sends your session only to `https://www.reddit.com` and `https://oauth.r
 
 ## AI features (optional)
 
-Set an `OPENAI_API_KEY` and the feed gets two AI reads. Export it in your shell so it works wherever you run the command, or put it in a `.env` file when running from a clone. Both run on `gpt-4o-mini`, show up as purple cards in the timeline, and are grounded only in the original post and the recent comments.
+Set `OPENAI_API_KEY` in your shell or in a local `.env` file to enable both AI features. The app reads only this key from `.env`, and a shell setting takes precedence. Both features use `gpt-4o-mini` and appear as purple cards in the timeline. They use the original post and recent comments, prioritizing the newest comments when space is limited.
 
-- **`s`, live sentiment**: a one-line read on the thread's mood right now. Press `s` again and it covers only what is new since the last card.
+- **`s`, live sentiment**: a one-line read on the thread's mood right now. Press `s` again and it covers new comments since the last successful sentiment request, including arrivals while it was running. Asking a question leaves this window intact.
 - **`a`, ask**: type a question and get a one-line answer from the thread. It won't invent facts, and it attributes opinions ("people are saying…"), since commenters can be wrong or joking.
 
 ```sh
@@ -92,11 +92,11 @@ say "oh my reddit"
 
 ## How it works
 
-- **No OAuth, no app registration.** Comments come from a thread's JSON endpoint on `oauth.reddit.com` (`?sort=new`, reached with your browser session cookie), which carries scores and `parent_id` for replies. If JSON is blocked it falls back to the RSS feed (flat, no scores). Subreddit listings work the same way.
+- **No OAuth, no app registration.** Comments come from a thread's JSON endpoint on `oauth.reddit.com` (`?sort=new`, reached with your browser session cookie), which carries scores and `parent_id` for replies. If JSON is blocked it falls back to the RSS feed (flat, no scores). Subreddit listings work the same way. When JSON returns a post with no replies, press `t` to read it while the feed waits for the first comment.
 - **Polling.** The feed normally polls every 10 seconds. Only one poll runs at a time. Pressing `r` uses the current request if one is running. Pausing or leaving the feed cancels the poll and any retry delay. It uses conditional requests (`If-None-Match` and `If-Modified-Since`) so Reddit can answer `304 Not Modified` when nothing changed, which is cheap and less likely to get throttled. On `429` or `5xx` it honors `Retry-After` and backs off with jitter.
 - **Graceful streaming.** New comments are queued and released one at a time, each fading in, instead of dumping all at once.
-- **Live votes.** Each poll refreshes every visible comment's score.
-- **Activity sparkline.** The status bar shows a 14-bar sparkline of comments per 30 seconds. The buckets are fixed wall-clock slices, so past bars stay put and the window steps left every 30 seconds. The sparkline and the comments-per-minute rate count every fetched comment, including ones still queued, and the rate measures the minute ending at the newest comment because Reddit's listing runs about half a minute behind.
+- **Votes and edits.** When a poll returns a comment again, its score, text and reply previews update in place.
+- **Activity sparkline.** The status bar shows a 14-bar sparkline of comments per 30 seconds. The buckets are fixed wall-clock slices, so past bars stay put and the window steps left every 30 seconds. The sparkline and the comments-per-minute rate count every fetched comment, including queued comments and those outside the initial 30 shown, and the rate measures the minute ending at the newest comment because Reddit's listing runs about half a minute behind.
 - **Demo mode** plays a scripted match thread on a loop, so the chat clusters around what is "happening" (a goal sets off a rush, a bad call a pile-on), with no network or login.
 
 ## Files

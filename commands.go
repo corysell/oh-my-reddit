@@ -76,11 +76,11 @@ func (m *model) pollCmd() tea.Cmd {
 	r := m.beginFetch()
 	url := m.url
 	return func() tea.Msg {
-		p, cs, err := r.fetchComments(url)
+		batch, err := r.fetchComments(url)
 		if err != nil {
 			return fetchResult{r, errMsg{err}}
 		}
-		return fetchResult{r, batchMsg{post: p, comments: cs}}
+		return fetchResult{r, batch}
 	}
 }
 
@@ -108,13 +108,13 @@ func (m model) inFeed(cmd tea.Cmd) tea.Cmd {
 }
 
 // summarizeCmd wraps summarizeSentiment as a tea.Cmd, mapping errors to aiErrMsg.
-func summarizeCmd(sub, title, opBody string, bodies []string) tea.Cmd {
+func summarizeCmd(sub, title, opBody string, bodies []string, through int) tea.Cmd {
 	return func() tea.Msg {
 		s, err := summarizeSentiment(sub, title, opBody, bodies)
 		if err != nil {
 			return aiErrMsg{err}
 		}
-		return summaryMsg{s}
+		return summaryMsg{text: s, through: through}
 	}
 }
 

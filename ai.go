@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"unicode/utf8"
 )
 
 const openAIModel = "gpt-4o-mini"
@@ -85,6 +86,17 @@ func chatComplete(system, user string, maxTokens int, temp float64) (string, err
 	return strings.TrimSpace(out.Choices[0].Message.Content), nil
 }
 
+// Keep the byte budget without cutting a UTF-8 character in half.
+func bytePrefix(s string, limit int) string {
+	if len(s) <= limit {
+		return s
+	}
+	for limit > 0 && !utf8.RuneStart(s[limit]) {
+		limit--
+	}
+	return s[:limit]
+}
+
 // threadCorpus formats the subreddit/title context, the original post (pinned at
 // the top so the model knows what's being discussed), plus comment bodies.
 func threadCorpus(sub, title, opBody string, bodies []string) string {
@@ -98,25 +110,28 @@ func threadCorpus(sub, title, opBody string, bodies []string) string {
 	if op := strings.TrimSpace(opBody); op != "" {
 		// Generous cap: match-thread OPs carry lineups, stats, and a live event
 		// log that grows during the match — keep enough to include late goals/subs.
-		if len(op) > 4000 {
-			op = op[:4000]
-		}
+		op = bytePrefix(op, 4000)
 		b.WriteString("\nThe original post everyone is replying to (the OP — this is the post itself, not a comment):\n")
 		b.WriteString(op)
 		b.WriteString("\n")
 	}
 	b.WriteString("\nRecent comments (oldest first):\n")
-	for _, body := range bodies {
-		body = strings.TrimSpace(body)
-		if len(body) > 400 {
-			body = body[:400]
-		}
-		b.WriteString("- ")
-		b.WriteString(body)
-		b.WriteByte('\n')
-		if b.Len() > 16000 { // generous but still cheap on gpt-4o-mini
+	// Reserve space newest-first, then emit the selected suffix in order.
+	remaining := 16000 - b.Len()
+	start := len(bodies)
+	for start > 0 {
+		body := bytePrefix(strings.TrimSpace(bodies[start-1]), 400)
+		cost := len(body) + 3 // bullet and newline
+		if cost > remaining {
 			break
 		}
+		remaining -= cost
+		start--
+	}
+	for _, body := range bodies[start:] {
+		b.WriteString("- ")
+		b.WriteString(bytePrefix(strings.TrimSpace(body), 400))
+		b.WriteByte('\n')
 	}
 	return b.String()
 }

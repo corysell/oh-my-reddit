@@ -30,6 +30,9 @@ func (m *model) startFeed(url, title, sub string, live bool) {
 	m.opImage, m.opImageURL, m.opImageLoading = nil, "", false
 	m.opImageRender, m.opImageRenderW = "", 0
 	m.comments = nil
+	m.activityTimes = nil
+	m.sentimentThrough = 0
+	m.feedLoaded = false
 	m.pending = nil
 	m.seen = map[string]bool{}
 	m.byName = map[string]comment{}
@@ -107,9 +110,31 @@ func (m *model) appendAICard(header, text string) tea.Cmd {
 // enqueue adds only unseen comments to the pending queue. The first batch is
 // capped so launch fills quickly rather than trickling for minutes.
 func (m *model) enqueue(cs []comment) {
+	// Keep just the timestamps needed for the sparkline and rate. Old replies
+	// can turn up in later polls, so don't assume chronological insertion.
+	cutoff := time.Now().Add(-activityWindow)
+	recent := m.activityTimes[:0]
+	for _, at := range m.activityTimes {
+		if !at.Before(cutoff) {
+			recent = append(recent, at)
+		}
+	}
+	var edited map[string]bool
 	fresh := make([]comment, 0, len(cs))
 	for _, c := range cs {
-		m.byName[c.id] = c // record for reply-parent lookups, even if already shown
+		if old, ok := m.byName[c.id]; ok {
+			// Preserve richer JSON metadata when a poll falls back to flat RSS.
+			if old.hasScore && !c.hasScore {
+				c.hasScore, c.score, c.parentID, c.postedAt = true, old.score, old.parentID, old.postedAt
+			}
+			if old.body != c.body || old.author != c.author || old.parentID != c.parentID || old.hasScore != c.hasScore {
+				if edited == nil {
+					edited = make(map[string]bool)
+				}
+				edited[c.id] = true
+			}
+		}
+		m.byName[c.id] = c
 		if c.hasScore {
 			m.scores[c.id] = c.score // refresh score live, even for already-shown comments
 		}
@@ -117,12 +142,36 @@ func (m *model) enqueue(cs []comment) {
 			continue
 		}
 		m.seen[c.id] = true
+		if !c.isSummary && !c.postedAt.Before(cutoff) {
+			recent = append(recent, c.postedAt)
+		}
 		fresh = append(fresh, c)
+	}
+	m.activityTimes = recent
+	if len(edited) > 0 {
+		m.applyEdits(edited, fresh)
 	}
 	if len(m.comments) == 0 && len(m.pending) == 0 && len(fresh) > initialCap {
 		fresh = fresh[len(fresh)-initialCap:]
 	}
 	m.pending = append(m.pending, fresh...)
+}
+
+func (m *model) applyEdits(edited map[string]bool, fresh []comment) {
+	// A reply caches a preview of its parent. Rebuild both without
+	// replaying the entrance animation or changing the release order.
+	for _, list := range [][]comment{m.comments, m.pending, fresh} {
+		for i, c := range list {
+			if edited[c.id] {
+				updated := m.byName[c.id]
+				updated.shownAt = c.shownAt
+				list[i] = updated
+			}
+			if edited[c.id] || edited[c.parentID] {
+				delete(m.feedCache, c.id)
+			}
+		}
+	}
 }
 
 // releaseOne moves a single pending comment into the visible feed.
@@ -264,17 +313,10 @@ func (m model) opContext() string {
 	return strings.Join(parts, "\n")
 }
 
-// commentsSinceLastSummary returns the bodies posted after the most recent
-// sentiment card (or all of them if there's none yet), capped at 60.
+// Only successful sentiment requests advance this boundary. Answers and
+// comments arriving while a request runs must not hide new comments.
 func (m model) commentsSinceLastSummary() []string {
-	start := 0
-	for i := len(m.comments) - 1; i >= 0; i-- {
-		if m.comments[i].isSummary {
-			start = i + 1
-			break
-		}
-	}
-	bodies := bodiesOf(m.comments[start:])
+	bodies := bodiesOf(m.comments[m.sentimentThrough:])
 	if len(bodies) > 60 {
 		bodies = bodies[len(bodies)-60:]
 	}
@@ -293,7 +335,7 @@ func bodiesOf(cs []comment) []string {
 }
 
 // windowStart is the index of the last-n window of comments (a fixed-size tail),
-// distinct from commentsSinceLastSummary which starts at the most recent AI card.
+// distinct from commentsSinceLastSummary which starts at the last sentiment request boundary.
 func (m model) windowStart(n int) int {
 	if len(m.comments) > n {
 		return len(m.comments) - n
@@ -376,26 +418,30 @@ func (m *model) clampCursor() {
 	}
 }
 
+const (
+	activityBuckets       = 14
+	activityBucketSeconds = 30
+	activityWindow        = activityBuckets * activityBucketSeconds * time.Second
+)
+
 // activitySpark renders a sparkline of comments-per-bucket using ABSOLUTE time
 // buckets, so each bar is a fixed 30s wall-clock slice that never shifts — past
 // bars stay put; only the rightmost (current) bar fills, and the window steps
 // left once every 30s.
 func (m model) activitySpark() string {
-	const buckets = 14
-	const bucketSec = 30
-	nowB := time.Now().Unix() / bucketSec // current absolute bucket index
-	counts := make([]int, buckets)
-	m.fetchedComments(func(c comment) {
-		idx := buckets - 1 - int(nowB-c.postedAt.Unix()/bucketSec) // current bucket at right
-		if idx >= 0 && idx < buckets {
+	nowB := time.Now().Unix() / activityBucketSeconds // current absolute bucket index
+	counts := make([]int, activityBuckets)
+	for _, at := range m.activityTimes {
+		idx := activityBuckets - 1 - int(nowB-at.Unix()/activityBucketSeconds) // current bucket at right
+		if idx >= 0 && idx < activityBuckets {
 			counts[idx]++
 		}
-	})
+	}
 
 	// Scale to the busiest COMPLETED bucket so the still-filling current bucket
 	// doesn't retroactively shrink the past. Fall back to full max early on.
 	maxC := 0
-	for i := 0; i < buckets-1; i++ {
+	for i := 0; i < activityBuckets-1; i++ {
 		if counts[i] > maxC {
 			maxC = counts[i]
 		}
@@ -427,18 +473,6 @@ func sparkline(counts []int, maxC int) string {
 	return b.String()
 }
 
-// fetchedComments calls fn for every real comment fetched so far, shown or still
-// queued. Activity metrics read both so a release backlog doesn't hide activity.
-func (m model) fetchedComments(fn func(c comment)) {
-	for _, list := range [][]comment{m.comments, m.pending} {
-		for _, c := range list {
-			if !c.isSummary {
-				fn(c)
-			}
-		}
-	}
-}
-
 // velocity is how active the thread is: comments actually posted to Reddit per
 // minute (by their real timestamp), not how fast we display them. Reddit's
 // listing runs roughly half a minute behind, so a window ending at "now" would
@@ -448,11 +482,11 @@ func (m model) fetchedComments(fn func(c comment)) {
 func (m model) velocity() int {
 	now := time.Now()
 	var edge time.Time
-	m.fetchedComments(func(c comment) {
-		if c.postedAt.After(edge) {
-			edge = c.postedAt
+	for _, at := range m.activityTimes {
+		if at.After(edge) {
+			edge = at
 		}
-	})
+	}
 	if floor := now.Add(-velocityMaxLag); edge.Before(floor) {
 		edge = floor
 	}
@@ -461,11 +495,11 @@ func (m model) velocity() int {
 	}
 	cutoff := edge.Add(-time.Minute)
 	n := 0
-	m.fetchedComments(func(c comment) {
-		if c.postedAt.After(cutoff) && !c.postedAt.After(edge) {
+	for _, at := range m.activityTimes {
+		if at.After(cutoff) && !at.After(edge) {
 			n++
 		}
-	})
+	}
 	return n
 }
 

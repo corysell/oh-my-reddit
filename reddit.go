@@ -34,6 +34,7 @@ var (
 // --- Atom parsing ----------------------------------------------------------
 
 type atomFeed struct {
+	Title   string      `xml:"title"`
 	XMLName xml.Name    `xml:"feed"`
 	Entries []atomEntry `xml:"entry"`
 }
@@ -454,6 +455,7 @@ type jsonPostListing struct {
 	Data struct {
 		Children []struct {
 			Data struct {
+				Subreddit  string  `json:"subreddit"`
 				Title      string  `json:"title"`
 				Author     string  `json:"author"`
 				Selftext   string  `json:"selftext"`
@@ -475,12 +477,13 @@ func parsePost(raw json.RawMessage) *post {
 	}
 	d := pl.Data.Children[0].Data
 	p := &post{
-		title:    stripControl(strings.TrimSpace(d.Title)),
-		author:   stripControl(d.Author),
-		body:     cleanSelftext(d.Selftext),
-		score:    d.Score,
-		hasScore: true,
-		postedAt: time.Unix(int64(d.CreatedUTC), 0),
+		subreddit: stripControl(strings.TrimSpace(d.Subreddit)),
+		title:     stripControl(strings.TrimSpace(d.Title)),
+		author:    stripControl(d.Author),
+		body:      cleanSelftext(d.Selftext),
+		score:     d.Score,
+		hasScore:  true,
+		postedAt:  time.Unix(int64(d.CreatedUTC), 0),
 	}
 	if !d.IsSelf {
 		p.link = strings.TrimSpace(d.URL) // external destination for link posts
@@ -612,26 +615,27 @@ func fetchUsernameFor(cookie string) (name string, reached bool) {
 // fetchComments pulls a thread's OP and comments, preferring JSON (score +
 // parent_id for threading, plus the OP submission) and falling back to RSS when
 // JSON is blocked. The post is nil on the RSS path (RSS carries no OP body).
-func (r *redditRequest) fetchComments(threadRef string) (*post, []comment, error) {
+func (r *redditRequest) fetchComments(threadRef string) (batchMsg, error) {
 	if threadPath(threadRef) == "" {
-		return nil, nil, errThreadURL
+		return batchMsg{}, errThreadURL
 	}
 	p, cs, jerr := r.fetchCommentsJSON(threadRef)
-	if jerr == nil && len(cs) > 0 {
-		return p, cs, nil
+	// A valid submission can have no replies yet. RSS cannot improve on it.
+	if jerr == nil && (p != nil || len(cs) > 0) {
+		return batchMsg{post: p, comments: cs}, nil
 	}
 	if err := r.ctx.Err(); err != nil {
-		return nil, nil, err
+		return batchMsg{}, err
 	}
-	cs, err := r.fetchCommentsRSS(threadRef)
+	batch, err := r.fetchCommentsRSS(threadRef)
 	if errors.Is(err, errNotFound) {
 		// As with listings, an RSS 404 is only trustworthy when JSON agrees.
 		if jerr != nil && !errors.Is(jerr, errNotFound) {
-			return nil, nil, jerr
+			return batchMsg{}, jerr
 		}
-		return nil, nil, fmt.Errorf("that thread isn't on reddit anymore (it may have been deleted)")
+		return batchMsg{}, fmt.Errorf("that thread isn't on reddit anymore (it may have been deleted)")
 	}
-	return nil, cs, err
+	return batch, err
 }
 
 func (r *redditRequest) fetchCommentsJSON(threadRef string) (*post, []comment, error) {
@@ -693,19 +697,23 @@ func parseThreadJSON(body []byte) (*post, []comment, error) {
 }
 
 // fetchCommentsRSS pulls a thread's comments via RSS, oldest-first.
-func (r *redditRequest) fetchCommentsRSS(threadRef string) ([]comment, error) {
+func (r *redditRequest) fetchCommentsRSS(threadRef string) (batchMsg, error) {
 	body, err := r.fetchBytes(rssURL(threadRef))
 	if err != nil {
-		return nil, err
+		return batchMsg{}, err
 	}
 
 	var feed atomFeed
 	if err := xml.Unmarshal(body, &feed); err != nil {
-		return nil, fmt.Errorf("could not parse thread feed")
+		return batchMsg{}, fmt.Errorf("could not parse thread feed")
 	}
 
+	title := feed.Title
 	out := make([]comment, 0, len(feed.Entries))
 	for _, e := range feed.Entries {
+		if strings.HasPrefix(e.ID, "t3_") && e.Title != "" {
+			title = e.Title
+		}
 		if !strings.HasPrefix(e.ID, "t1_") {
 			continue // skip the post entry itself (t3_)
 		}
@@ -723,7 +731,7 @@ func (r *redditRequest) fetchCommentsRSS(threadRef string) ([]comment, error) {
 
 	// RSS order isn't guaranteed; sort oldest-first for appending.
 	sort.Slice(out, func(i, j int) bool { return out[i].postedAt.Before(out[j].postedAt) })
-	return out, nil
+	return batchMsg{rssTitle: stripControl(strings.TrimSpace(title)), comments: out}, nil
 }
 
 // entryLink returns the human (alternate) link for an entry.

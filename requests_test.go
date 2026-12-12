@@ -162,7 +162,7 @@ func TestStaleResults(t *testing.T) {
 	if old == nil || old.ctx.Err() == nil || active == nil {
 		t.Fatal("navigation failed to replace request")
 	}
-	m = updateModel(m, fetchResult{old, batchMsg{&post{title: "old"}, []comment{{id: "a"}}}})
+	m = updateModel(m, fetchResult{old, batchMsg{post: &post{title: "old"}, comments: []comment{{id: "a"}}}})
 	m = updateModel(m, fetchResult{old, errMsg{errAuth}})
 	m = updateModel(m, ai())
 	if m.screen != screenFeed || m.fetch != active || m.op != nil || len(m.pending)+len(m.comments) != 0 || m.err != nil {

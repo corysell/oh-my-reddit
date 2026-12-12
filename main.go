@@ -143,9 +143,12 @@ func loadDotEnv() {
 			continue
 		}
 		key := strings.TrimSpace(line[:i])
+		if key != "OPENAI_API_KEY" {
+			continue
+		}
 		val := strings.TrimSpace(line[i+1:])
 		val = strings.Trim(val, `"'`) // tolerate quoted values
-		if os.Getenv(key) == "" {
+		if _, exists := os.LookupEnv(key); !exists {
 			_ = os.Setenv(key, val)
 		}
 	}

@@ -337,18 +337,22 @@ func TestFeedCacheSkipsFadingComments(t *testing.T) {
 // newest fetched comment so Reddit's listing lag doesn't zero it out.
 func TestVelocity(t *testing.T) {
 	now := time.Now()
-	at := func(ago time.Duration) comment { return comment{postedAt: now.Add(-ago)} }
+	at := func(ago time.Duration) comment { return comment{id: ago.String(), postedAt: now.Add(-ago)} }
 
-	m := model{
-		comments: []comment{at(200 * time.Second), at(50 * time.Second), at(45 * time.Second), at(40 * time.Second)},
-		pending:  []comment{at(35 * time.Second), at(32 * time.Second)},
+	m := newModel()
+	for _, secs := range []int{200, 50, 45, 40, 35, 32} {
+		m.enqueue([]comment{at(time.Duration(secs) * time.Second)})
+	}
+	for range 4 {
+		m.releaseOne()
 	}
 	m.comments = append(m.comments, comment{isSummary: true, postedAt: now.Add(-10 * time.Second)})
 	if got := m.velocity(); got != 5 {
 		t.Errorf("velocity = %d, want 5 (shown + queued in the minute before the newest, no AI cards)", got)
 	}
 
-	quiet := model{comments: []comment{at(10 * time.Minute), at(10*time.Minute + time.Second)}}
+	quiet := newModel()
+	quiet.enqueue([]comment{at(10 * time.Minute), at(10*time.Minute + time.Second)})
 	if got := quiet.velocity(); got != 0 {
 		t.Errorf("quiet thread velocity = %d, want 0", got)
 	}

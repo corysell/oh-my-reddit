@@ -1,12 +1,40 @@
 package main
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/charmbracelet/bubbles/viewport"
 	"github.com/charmbracelet/x/ansi"
 )
+
+func TestDotEnvAllowlist(t *testing.T) {
+	t.Chdir(t.TempDir())
+	const key = "OPENAI_API_KEY"
+	const unrelated = "OMR_UNRELATED_TEST_SETTING"
+	t.Setenv(unrelated, "")
+	if err := os.Unsetenv(unrelated); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(key, "")
+	if err := os.Unsetenv(key); err != nil {
+		t.Fatal(err)
+	}
+	data := unrelated + "=unexpected\n" + key + "='test=value'\n"
+	if err := os.WriteFile(".env", []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loadDotEnv()
+	if os.Getenv(unrelated) != "" || os.Getenv(key) != "test=value" {
+		t.Fatal("incorrect .env allowlist or parsing")
+	}
+	t.Setenv(key, "existing")
+	loadDotEnv()
+	if os.Getenv(key) != "existing" {
+		t.Fatal("overwrote the shell setting")
+	}
+}
 
 // opScreenModel returns a feed model with the OP reader open at the given size.
 // The demo OP (u/the_gaffer) is loaded unless a test overrides m.op.

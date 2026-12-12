@@ -53,7 +53,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.speakingID != "" && !m.speakEnd.IsZero() && time.Since(m.speakEnd) >= narrateRelease {
 			m.clearSpeakBand()
 		}
-		if m.screen == screenFeed && (m.anyFading() || m.speakingID != "" || len(m.comments) == 0) {
+		if m.screen == screenFeed && (m.anyFading() || m.speakingID != "" || (!m.feedLoaded && len(m.comments) == 0)) {
 			m.refreshFeed() // animate the fade between releases, the loading dots, and the narration band
 		}
 		return m, tea.Batch(cmds...)
@@ -110,9 +110,21 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.armEntrance() // rows appear now (after the load) — animate from here
 
 	case batchMsg:
+		if !m.feedLoaded && m.title == "" {
+			m.title = msg.rssTitle
+		}
+		m.feedLoaded = true
 		m.err = nil
 		if msg.post != nil {
 			m.op = msg.post // refreshes the OP score live on each poll
+			if m.op.title != "" {
+				m.title = m.op.title
+			}
+			// Keep the original listing (e.g. r/all) intact on return.
+			if len(m.threads) == 0 && m.op.subreddit != "" {
+				m.subreddit = m.op.subreddit
+				m.subLabel = "r/" + m.subreddit
+			}
 			if m.opOpen {
 				m.syncOPModal() // keep the open modal's body current
 			}
@@ -122,6 +134,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case summaryMsg:
+		m.sentimentThrough = msg.through
 		return m, m.appendAICard("live sentiment", msg.text)
 
 	case answerMsg:
@@ -607,7 +620,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.aiLoadLabel = "reading the room…"
 			m.suspendNarrationForAI() // pause narration; it resumes after the summary is spoken
 			m.refreshFeed()
-			return m, m.inFeed(summarizeCmd(m.subreddit, m.title, m.opContext(), bodies))
+			return m, m.inFeed(summarizeCmd(m.subreddit, m.title, m.opContext(), bodies, len(m.comments)))
 		case "a":
 			if !m.aiEnabled || m.summarizing {
 				return m, nil
@@ -673,6 +686,7 @@ func (m model) activateRecent(it inputItem) (tea.Model, tea.Cmd) {
 		m.err = nil
 		return m, m.fetchThreadsCmd()
 	}
+	m.subreddit = it.sub
 	m.recordThread(it.sub, it.url, it.title)
 	m.startFeed(it.url, it.title, "r/"+it.sub, true)
 	return m, m.feedCmds()

@@ -83,6 +83,12 @@ func (m model) feedContent() (string, []int, int) {
 		switch {
 		case strings.TrimSpace(m.feedQuery) != "":
 			hint = bodyMutedStyle.Render("no comments match “" + m.feedQuery + "”")
+		case m.feedLoaded && len(m.pending) == 0:
+			text := "no comments yet"
+			if m.op != nil {
+				text += " (press t to read the post)"
+			}
+			hint = bodyMutedStyle.Render(text)
 		case m.live:
 			hint = m.loaderLine("fetching the thread…")
 		default:

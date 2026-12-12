@@ -42,13 +42,14 @@ type thread struct {
 // the self-text (empty for link posts); link is the external destination (empty
 // for self posts).
 type post struct {
-	title    string
-	author   string
-	body     string
-	score    int
-	hasScore bool
-	link     string
-	postedAt time.Time
+	subreddit string
+	title     string
+	author    string
+	body      string
+	score     int
+	hasScore  bool
+	link      string
+	postedAt  time.Time
 }
 
 type screen int
@@ -122,11 +123,15 @@ type narrateDoneMsg struct{ gen int }
 // narration can resume.
 type aiSpokeDoneMsg struct{ gen int }
 type batchMsg struct {
+	rssTitle string
 	post     *post
 	comments []comment
 }
 type threadsMsg []thread
-type summaryMsg struct{ text string }
+type summaryMsg struct {
+	text    string
+	through int
+}
 type answerMsg struct{ question, text string }
 type errMsg struct{ err error }
 
@@ -215,6 +220,10 @@ type model struct {
 	opImageRenderW int            // content width opImageRender was built at
 
 	// live comment feed
+	feedLoaded       bool        // received a successful batch, even if it had no comments
+	activityTimes    []time.Time // recent unique arrivals, independent of the display cap
+	sentimentThrough int         // end of the last successful sentiment request's input
+
 	comments      []comment            // visible
 	pending       []comment            // fetched, awaiting graceful release
 	seen          map[string]bool      // dedup by id
@@ -330,13 +339,21 @@ func (m *model) routeFromArg(arg string) tea.Cmd {
 		m.startFeed("", sampleThreadTitle, sampleSubreddit, false)
 		return m.feedCmds()
 	case isURL(arg):
-		if threadPath(arg) == "" {
+		path := threadPath(arg)
+		if path == "" {
 			m.screen = screenInput
 			m.err = errThreadURL
 			return textinput.Blink
 		}
 
-		m.startFeed(arg, "loading thread…", "live", true)
+		m.subreddit = ""
+		label := "live"
+		parts := strings.Split(strings.Trim(path, "/"), "/")
+		if len(parts) > 2 && parts[0] == "r" {
+			m.subreddit = parts[1]
+			label = "r/" + m.subreddit
+		}
+		m.startFeed(arg, "", label, true)
 		return m.feedCmds()
 	case arg != "":
 		m.subreddit = cleanSubreddit(arg)
@@ -404,6 +421,7 @@ func (m *model) promptReauth() {
 // on the browse UI.
 func (m *model) backToInput() tea.Cmd {
 	m.stopFetch()
+	m.threads, m.results = nil, nil
 	if m.session.Cookie == "" {
 		m.resetToAuthIdle()
 		return nil
