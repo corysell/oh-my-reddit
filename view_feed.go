@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -305,18 +306,22 @@ func (m model) opDims() (contentW, bodyH int) {
 }
 
 // syncOPModal sizes the body viewport and loads the current OP text. Called on
-// open, on resize, and when a poll refreshes the OP.
-func (m *model) syncOPModal() {
+// open, on resize, when a poll refreshes the OP, and when a render lands. The
+// markdown render itself never runs here: it is cached by (body, width), and a
+// miss returns the command that renders it off the update goroutine.
+func (m *model) syncOPModal() tea.Cmd {
 	if m.op == nil {
-		return
+		return nil
 	}
 	contentW, bodyH := m.opDims()
 	m.opVP.Width = contentW
 	m.opVP.Height = bodyH
+	cmd := m.ensureOPMarkdown(contentW)
 	// glamour's width tables undercount newer emoji (1 vs the terminal's 2), so a
 	// line with emoji renders one column too wide and spills past the panel
 	// border. Squaring each line to the exact width contains that spill.
 	m.opVP.SetContent(fitWidth(m.opBody(contentW), contentW))
+	return cmd
 }
 
 // fitWidth forces every line to exactly width display columns (ANSI-aware):
@@ -399,7 +404,7 @@ func (m model) opBody(width int) string {
 	link := lipgloss.NewStyle().Foreground(colAccent2).Width(width).Render("→ " + plainTerm(p.link))
 	switch {
 	case p.body != "":
-		body := renderMarkdown(p.body, width)
+		body := m.opMarkdown(width)
 		if p.link != "" {
 			body += "\n\n" + link
 		}
@@ -433,6 +438,9 @@ func (m model) opBody(width int) string {
 // decodes entities like &#27; after our parse-time strip, so control references
 // are dropped from the source and only SGR colour survives in the result.
 func renderMarkdown(src string, width int) string {
+	if !markdownFits(src) {
+		return plainMarkdown(src, width) // glamour would take seconds (see markdownFits)
+	}
 	// Reserve a 2-cell slot per emoji so glamour's table/wrap math is exact
 	// (it otherwise under-measures emoji), then drop the real glyph back in.
 	src, picked := reserveEmoji(dropControlRefs(src))

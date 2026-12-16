@@ -55,7 +55,7 @@ func TestOPScreenRenders(t *testing.T) {
 		if m.op == nil {
 			t.Fatalf("demo should have an OP")
 		}
-		m.syncOPModal()
+		m = settleOP(t, m)
 		out := m.View()
 		if !strings.Contains(ansi.Strip(out), "the_gaffer") {
 			t.Errorf("%v: OP author not visible", dim)
@@ -77,7 +77,7 @@ func TestViewDisablesAutowrap(t *testing.T) {
 	for _, opOpen := range []bool{false, true} {
 		m := opScreenModel(100, 30)
 		m.opOpen = opOpen
-		m.syncOPModal()
+		m = settleOP(t, m)
 		if out := m.View(); !strings.HasPrefix(out, ansi.ResetModeAutoWrap) {
 			t.Errorf("opOpen=%v: frame does not start with autowrap off: %q", opOpen, out[:min(len(out), 20)])
 		}
@@ -87,7 +87,7 @@ func TestViewDisablesAutowrap(t *testing.T) {
 func TestOPScreenLinkPost(t *testing.T) {
 	m := opScreenModel(100, 30)
 	m.op = &post{title: "cool link", author: "someone", link: "https://example.com/x", hasScore: true, score: 5}
-	m.syncOPModal()
+	m = settleOP(t, m)
 	if !strings.Contains(ansi.Strip(m.View()), "example.com") {
 		t.Errorf("link not shown for link post")
 	}
@@ -104,7 +104,7 @@ func TestOPScreenEmojiBorderSolid(t *testing.T) {
 			"| Rekik | ⚽ 43' |\n| Valery | 🔄 off 72' |\n| Mejbri | 🟨 54' · 🔄 off 83' |\n",
 		hasScore: true, score: 132,
 	}
-	m.syncOPModal()
+	m = settleOP(t, m)
 	m.opVP.SetYOffset(0)
 	out := m.View()
 

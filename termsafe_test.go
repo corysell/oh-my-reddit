@@ -209,7 +209,7 @@ func TestRemoteStringsRenderPlain(t *testing.T) {
 	m.title = evil
 	m.comments = []comment{{id: "t1_a", author: evil, body: evil, parentID: "t1_b"}}
 	m.byName["t1_b"] = comment{id: "t1_b", author: evil, body: evil}
-	m.syncOPModal()
+	m = settleOP(t, m)
 	frames := map[string]string{"op": m.View()}
 	m.opOpen = false
 	m.refreshFeed()
@@ -257,7 +257,8 @@ func (e errString) Error() string { return string(e) }
 // openOP presses 't' on the feed and returns the model with the post open.
 func openOP(t *testing.T, m model) model {
 	t.Helper()
-	m = updateModel(m, tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	next, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("t")})
+	m = runCmd(t, next.(model), cmd)
 	if !m.opOpen {
 		t.Fatal("OP modal did not open")
 	}

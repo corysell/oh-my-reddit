@@ -29,6 +29,7 @@ func (m *model) startFeed(url, title, sub string, live bool) {
 	m.opOpen = false
 	m.opImage, m.opImageURL, m.opImageLoading = nil, "", false
 	m.opImageRender, m.opImageRenderW = "", 0
+	m.opMD, m.opMDKey, m.opMDWant = "", opMDKey{}, opMDKey{}
 	m.comments = nil
 	m.activityTimes = nil
 	m.sentimentThrough = 0

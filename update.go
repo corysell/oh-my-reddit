@@ -35,7 +35,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.vp.GotoBottom()
 		if m.opOpen {
 			m.cacheOPImage() // re-render the image at the new width
-			m.syncOPModal()
+			return m, m.syncOPModal()
 		}
 		return m, nil
 
@@ -125,13 +125,14 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.subreddit = m.op.subreddit
 				m.subLabel = "r/" + m.subreddit
 			}
-			if m.opOpen {
-				m.syncOPModal() // keep the open modal's body current
-			}
+		}
+		var render tea.Cmd
+		if msg.post != nil && m.opOpen {
+			render = m.syncOPModal() // keep the open modal's body current (cached if unchanged)
 		}
 		m.enqueue(msg.comments)
 		m.refreshFeed() // repaint so refreshed scores show even with no new comments
-		return m, nil
+		return m, render
 
 	case summaryMsg:
 		m.sentimentThrough = msg.through
@@ -174,8 +175,18 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.opImageLoading = false
 			m.cacheOPImage() // render the half-blocks once, here
 			if m.opOpen {
-				m.syncOPModal() // re-render the modal body now that the image is in
+				return m, m.syncOPModal() // re-render the modal body now that the image is in
 			}
+		}
+		return m, nil
+
+	case opRenderedMsg:
+		if msg.key != m.opMDWant {
+			return m, nil // superseded by a newer body or width
+		}
+		m.opMD, m.opMDKey, m.opMDWant = msg.out, msg.key, opMDKey{}
+		if m.opOpen {
+			m.syncOPModal() // a cache hit now, so no further command
 		}
 		return m, nil
 
@@ -613,9 +624,9 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				cmd = m.inFeed(fetchOPImageCmd(m.op.link))
 			}
 			m.cacheOPImage() // (re)render at the current width; no-op while loading
-			m.syncOPModal()
+			render := m.syncOPModal()
 			m.opVP.GotoTop()
-			return m, cmd
+			return m, tea.Batch(cmd, render)
 		case "s":
 			bodies := m.commentsSinceLastSummary()
 			if !m.aiEnabled || m.summarizing || len(bodies) == 0 {

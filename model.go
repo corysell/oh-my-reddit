@@ -218,6 +218,9 @@ type model struct {
 	opImageLoading bool           // an OP image fetch is in flight
 	opImageRender  string         // cached half-block render of opImage (rebuilt on load/resize)
 	opImageRenderW int            // content width opImageRender was built at
+	opMD           string         // cached render of op.body (see ensureOPMarkdown)
+	opMDKey        opMDKey        // (body hash, width) opMD was rendered for
+	opMDWant       opMDKey        // render in flight; zero when none
 
 	// live comment feed
 	feedLoaded       bool        // received a successful batch, even if it had no comments
