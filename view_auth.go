@@ -28,7 +28,7 @@ func (m model) renderAuth() string {
 				bar = lipgloss.NewStyle().Foreground(colAccent).Render("▌ ")
 				nameStyle = lipgloss.NewStyle().Foreground(colText).Bold(true)
 			}
-			parts = append(parts, bar+nameStyle.Render("u/"+a.username)+metaStyle.Render("    "+a.source))
+			parts = append(parts, bar+nameStyle.Render("u/"+plainTerm(a.username))+metaStyle.Render("    "+plainTerm(a.source)))
 		}
 		hint = "↑/↓ select · enter sign in · esc back"
 	case m.authMode == authPasting:

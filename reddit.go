@@ -486,7 +486,7 @@ func parsePost(raw json.RawMessage) *post {
 		postedAt:  time.Unix(int64(d.CreatedUTC), 0),
 	}
 	if !d.IsSelf {
-		p.link = strings.TrimSpace(d.URL) // external destination for link posts
+		p.link = postLink(d.URL) // external destination for link posts
 	}
 	return p
 }
@@ -498,6 +498,17 @@ func cleanSelftext(s string) string {
 	s = strings.ReplaceAll(s, "\r\n", "\n")
 	s = blankLinesRe.ReplaceAllString(s, "\n\n")
 	return stripControl(strings.TrimSpace(s))
+}
+
+// postLink is a link post's destination, kept only when it is an absolute
+// http(s) URL with no control characters. Crossposts carry a site-relative
+// permalink, which is resolved against www.reddit.com.
+func postLink(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "/") && !strings.HasPrefix(s, "//") {
+		s = "https://www.reddit.com" + s
+	}
+	return displayLink(s)
 }
 
 // emojiToken is the fixed-width slot we reserve for every emoji while glamour
@@ -609,7 +620,7 @@ func fetchUsernameFor(cookie string) (name string, reached bool) {
 	if json.NewDecoder(resp.Body).Decode(&me) != nil {
 		return "", true
 	}
-	return me.Data.Name, true
+	return plainTerm(me.Data.Name), true
 }
 
 // fetchComments pulls a thread's OP and comments, preferring JSON (score +

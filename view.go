@@ -110,7 +110,7 @@ func (m model) signedInChip() string {
 		return ""
 	}
 	return metaStyle.Render("signed in as ") +
-		lipgloss.NewStyle().Foreground(colMuted).Render("u/"+m.username) +
+		lipgloss.NewStyle().Foreground(colMuted).Render("u/"+plainTerm(m.username)) +
 		metaStyle.Render(" · ")
 }
 
@@ -129,7 +129,7 @@ func (m model) footerBarCentered(help string) string {
 // the full width, or "" when no newer release is known (the background check
 // sets m.updateLatest only when one exists).
 func (m model) updateNotice() string {
-	latest := m.updateLatest
+	latest := plainTerm(m.updateLatest)
 	if latest == "" {
 		return ""
 	}

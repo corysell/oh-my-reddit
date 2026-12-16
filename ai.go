@@ -75,7 +75,7 @@ func chatComplete(system, user string, maxTokens int, temp float64) (string, err
 		return "", fmt.Errorf("openai: unreadable response: %w", err)
 	}
 	if out.Error != nil {
-		return "", fmt.Errorf("openai: %s", out.Error.Message)
+		return "", fmt.Errorf("openai: %s", plainTerm(out.Error.Message))
 	}
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("openai: %s", resp.Status)
@@ -83,7 +83,9 @@ func chatComplete(system, user string, maxTokens int, temp float64) (string, err
 	if len(out.Choices) == 0 {
 		return "", fmt.Errorf("openai: empty response")
 	}
-	return strings.TrimSpace(out.Choices[0].Message.Content), nil
+	// The reply is shaped by thread text (prompt-injectable), so it is remote
+	// content: no control characters reach the feed or `say`.
+	return strings.TrimSpace(plainTerm(out.Choices[0].Message.Content)), nil
 }
 
 // Keep the byte budget without cutting a UTF-8 character in half.

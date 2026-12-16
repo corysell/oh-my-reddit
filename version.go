@@ -48,7 +48,7 @@ func latestVersion() (string, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return "", err
 	}
-	return out.Version, nil
+	return plainTerm(out.Version), nil
 }
 
 // newerVersion reports whether b is a strictly higher vMAJOR.MINOR.PATCH than a.
