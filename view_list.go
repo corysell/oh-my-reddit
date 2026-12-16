@@ -15,14 +15,14 @@ func (m model) renderList() string {
 	case m.err != nil && len(m.threads) == 0:
 		// Initial load failed with nothing to show — full-page message. A failed
 		// re-sort keeps the list (handled in the header below) instead of this.
-		return m.centerPage(lipgloss.NewStyle().Foreground(colAccent).Render(m.err.Error()),
+		return m.centerPage(lipgloss.NewStyle().Foreground(colAccent).Render(plainTerm(m.err.Error())),
 			m.footerBarCentered(metaStyle.Render("esc back · ctrl+c quit")))
 	case m.loading:
-		loader := m.loaderLine("loading r/" + m.subreddit + "…")
+		loader := m.loaderLine("loading r/" + plainTerm(m.subreddit) + "…")
 		return m.centerPage(loader, m.footerBarCentered(metaStyle.Render("esc back · ctrl+c quit")))
 	case len(m.threads) == 0:
 		// Loaded, but nothing came back — show it instead of spinning forever.
-		empty := bodyMutedStyle.Render("no threads in r/" + m.subreddit)
+		empty := bodyMutedStyle.Render("no threads in r/" + plainTerm(m.subreddit))
 		return m.centerPage(empty, m.footerBarCentered(metaStyle.Render("esc back · ctrl+c quit")))
 	}
 
@@ -34,12 +34,12 @@ func (m model) renderList() string {
 	case m.err != nil:
 		status = lipgloss.NewStyle().Foreground(colAccent).Render("couldn't load that sort — showing previous")
 	case m.filter != "":
-		status = lipgloss.NewStyle().Foreground(colAccent).Render("filter: "+m.filter) +
+		status = lipgloss.NewStyle().Foreground(colAccent).Render("filter: "+plainTerm(m.filter)) +
 			metaStyle.Render("▏  "+strconv.Itoa(len(m.results))+" matches")
 	default:
 		status = bodyMutedStyle.Render("pick a thread") + metaStyle.Render("  ·  type to filter")
 	}
-	head := subtitleStyle.Render("r/"+m.subreddit) + dotStyle + status
+	head := subtitleStyle.Render("r/"+plainTerm(m.subreddit)) + dotStyle + status
 
 	// While a re-sort is in flight, replace the rows with a centered "sorting
 	// by …" loader sized to the outgoing list, so the page doesn't jump.
@@ -187,7 +187,7 @@ func (m model) renderThreadRow(i int, t thread, fade float64) string {
 	}
 
 	return bg(lipgloss.NewStyle().Foreground(fadeColor(colAccent, fade)).Width(2)).Render(bar) +
-		titleStyle.Render(hideEmoji(truncate(t.title, titleW), fade >= 1)) +
+		titleStyle.Render(hideEmoji(truncate(plainTerm(t.title), titleW), fade >= 1)) +
 		bg(lipgloss.NewStyle().Width(2)).Render("  ") +
 		countStyle.Render(countStr)
 }

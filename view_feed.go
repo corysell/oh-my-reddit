@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/charmbracelet/bubbles/spinner"
+	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/glamour"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
@@ -31,7 +32,7 @@ func (m model) renderHeader() string {
 	showUser := m.username != "" && m.width >= 90
 	right := func() string {
 		if showUser {
-			return lipgloss.NewStyle().Foreground(colMuted).Render("u/"+m.username) + "  " + tag
+			return lipgloss.NewStyle().Foreground(colMuted).Render("u/"+plainTerm(m.username)) + "  " + tag
 		}
 		return tag
 	}
@@ -47,7 +48,7 @@ func (m model) renderHeader() string {
 	avail := mid - 2*colGap
 	var center string
 	if avail > 2 {
-		subRaw := m.subLabel
+		subRaw := plainTerm(m.subLabel)
 		if lipgloss.Width(subtitleStyle.Render(subRaw)) > avail {
 			subRaw = truncate(subRaw, avail)
 		}
@@ -55,7 +56,7 @@ func (m model) renderHeader() string {
 		// Cap the title so it clips on wide terminals instead of stretching across
 		// the whole middle gap.
 		if budget := min(72, avail-lipgloss.Width(c)-2); m.title != "" && budget >= 6 {
-			c += "  " + bodyMutedStyle.Render(truncate(m.title, budget))
+			c += "  " + bodyMutedStyle.Render(truncate(plainTerm(m.title), budget))
 		}
 		center = lipgloss.PlaceHorizontal(mid, lipgloss.Center, c)
 	} else if mid > 0 {
@@ -82,7 +83,7 @@ func (m model) feedContent() (string, []int, int) {
 		var hint string
 		switch {
 		case strings.TrimSpace(m.feedQuery) != "":
-			hint = bodyMutedStyle.Render("no comments match “" + m.feedQuery + "”")
+			hint = bodyMutedStyle.Render("no comments match “" + plainTerm(m.feedQuery) + "”")
 		case m.feedLoaded && len(m.pending) == 0:
 			text := "no comments yet"
 			if m.op != nil {
@@ -208,18 +209,18 @@ func (m model) renderComment(c comment, width int) string {
 		meta = paint(lipgloss.NewStyle().Foreground(colAccent)).Render(scoreText(score)) +
 			paint(metaStyle).Render("  · "+age)
 	}
-	head := paint(lipgloss.NewStyle().Foreground(lipgloss.Color(authorHex)).Bold(true)).Render(c.author) +
+	head := paint(lipgloss.NewStyle().Foreground(lipgloss.Color(authorHex)).Bold(true)).Render(plainTerm(c.author)) +
 		paint(lipgloss.NewStyle()).Render("  ") + meta
 
 	lines := []string{widen(lipgloss.NewStyle()).Render(head)}
 	// Reply reference: show who/what this comment is answering, if we have it.
 	if strings.HasPrefix(c.parentID, "t1_") {
 		if p, ok := m.byName[c.parentID]; ok {
-			ref := "↳ " + p.author + ": " + truncate(p.body, 48)
+			ref := "↳ " + plainTerm(p.author) + ": " + truncate(plainTerm(p.body), 48)
 			lines = append(lines, widen(lipgloss.NewStyle().Foreground(colFaint).Italic(true)).Render(hideEmoji(ref, settled)))
 		}
 	}
-	lines = append(lines, widen(lipgloss.NewStyle().Foreground(lipgloss.Color(textHex))).Render(hideEmoji(c.body, settled)))
+	lines = append(lines, widen(lipgloss.NewStyle().Foreground(lipgloss.Color(textHex))).Render(hideEmoji(plainTerm(c.body), settled)))
 
 	block := lipgloss.NewStyle().
 		Border(lipgloss.Border{Left: "▌"}, false, false, false, true).
@@ -248,13 +249,13 @@ func (m model) renderSummary(c comment, width int) string {
 		textHex = string(colBody) // full-brightness body while spoken
 	}
 
-	label := c.aiHeader
+	label := plainTerm(c.aiHeader)
 	if label == "" {
 		label = "live sentiment"
 	}
 	head := paint(lipgloss.NewStyle().Foreground(lipgloss.Color(purpleHex)).Bold(true)).Render(label) +
 		paint(metaStyle).Render("  · "+agoString(time.Since(c.postedAt)))
-	body := widen(lipgloss.NewStyle().Foreground(lipgloss.Color(textHex))).Render(c.body)
+	body := widen(lipgloss.NewStyle().Foreground(lipgloss.Color(textHex))).Render(plainTerm(c.body))
 
 	block := lipgloss.NewStyle().
 		Border(lipgloss.Border{Left: "▌"}, false, false, false, true).
@@ -305,18 +306,22 @@ func (m model) opDims() (contentW, bodyH int) {
 }
 
 // syncOPModal sizes the body viewport and loads the current OP text. Called on
-// open, on resize, and when a poll refreshes the OP.
-func (m *model) syncOPModal() {
+// open, on resize, when a poll refreshes the OP, and when a render lands. The
+// markdown render itself never runs here: it is cached by (body, width), and a
+// miss returns the command that renders it off the update goroutine.
+func (m *model) syncOPModal() tea.Cmd {
 	if m.op == nil {
-		return
+		return nil
 	}
 	contentW, bodyH := m.opDims()
 	m.opVP.Width = contentW
 	m.opVP.Height = bodyH
+	cmd := m.ensureOPMarkdown(contentW)
 	// glamour's width tables undercount newer emoji (1 vs the terminal's 2), so a
 	// line with emoji renders one column too wide and spills past the panel
 	// border. Squaring each line to the exact width contains that spill.
 	m.opVP.SetContent(fitWidth(m.opBody(contentW), contentW))
+	return cmd
 }
 
 // fitWidth forces every line to exactly width display columns (ANSI-aware):
@@ -347,8 +352,8 @@ func scoreText(score int) string {
 // opHeader is the reader's title + meta line (author, live score, age).
 func (m model) opHeader(width int) string {
 	p := m.op
-	title := lipgloss.NewStyle().Foreground(colText).Bold(true).Width(width).Render(p.title)
-	meta := metaStyle.Render("u/" + p.author)
+	title := lipgloss.NewStyle().Foreground(colText).Bold(true).Width(width).Render(plainTerm(p.title))
+	meta := metaStyle.Render("u/" + plainTerm(p.author))
 	if p.hasScore {
 		meta += dotStyle + scoreStyle.Render(scoreText(p.score))
 	}
@@ -396,10 +401,10 @@ func (m model) opBody(width int) string {
 	// terminal auto-detects it and makes it clickable on its own (the same way it
 	// already handles URLs inside comment bodies), with the underline/click scoped
 	// to just the URL instead of bleeding across the whole padded row.
-	link := lipgloss.NewStyle().Foreground(colAccent2).Width(width).Render("→ " + p.link)
+	link := lipgloss.NewStyle().Foreground(colAccent2).Width(width).Render("→ " + plainTerm(p.link))
 	switch {
 	case p.body != "":
-		body := renderMarkdown(p.body, width)
+		body := m.opMarkdown(width)
 		if p.link != "" {
 			body += "\n\n" + link
 		}
@@ -429,23 +434,28 @@ func (m model) opBody(width int) string {
 
 // renderMarkdown turns reddit's markdown self-text into styled terminal output
 // (headers, tables, emphasis, links) via glamour, wrapped to width. Falls back
-// to the raw source if rendering fails.
+// to the raw source if rendering fails. The output is untrusted: goldmark
+// decodes entities like &#27; after our parse-time strip, so control references
+// are dropped from the source and only SGR colour survives in the result.
 func renderMarkdown(src string, width int) string {
+	if !markdownFits(src) {
+		return plainMarkdown(src, width) // glamour would take seconds (see markdownFits)
+	}
 	// Reserve a 2-cell slot per emoji so glamour's table/wrap math is exact
 	// (it otherwise under-measures emoji), then drop the real glyph back in.
-	src, picked := reserveEmoji(src)
+	src, picked := reserveEmoji(dropControlRefs(src))
 	r, err := glamour.NewTermRenderer(
 		glamour.WithStandardStyle("dark"),
 		glamour.WithWordWrap(width),
 	)
 	if err != nil {
-		return restoreEmoji(src, picked)
+		return plainTerm(restoreEmoji(src, picked))
 	}
 	out, err := r.Render(src)
 	if err != nil {
-		return restoreEmoji(src, picked)
+		return plainTerm(restoreEmoji(src, picked))
 	}
-	return restoreEmoji(strings.Trim(out, "\n"), picked)
+	return safeTerm(restoreEmoji(strings.Trim(out, "\n"), picked))
 }
 
 // renderOPScreen draws the OP as a full-screen bordered panel that replaces the
@@ -519,7 +529,7 @@ func (m model) renderStatus() string {
 		left = lipgloss.NewStyle().Foreground(colAccent2).Render(frame + m.aiLoadLabel)
 	}
 	if m.err != nil {
-		left = lipgloss.NewStyle().Foreground(colAccent).Render("error: " + m.err.Error())
+		left = lipgloss.NewStyle().Foreground(colAccent).Render("error: " + plainTerm(m.err.Error()))
 	}
 
 	playPause := "pause"

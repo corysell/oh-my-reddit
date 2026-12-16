@@ -79,25 +79,41 @@ func TestRenderMarkdown(t *testing.T) {
 
 // Malformed and adversarial input must render (or fall back) without hanging
 // or panicking. GO-2026-5970 was an infinite loop in x/text on invalid input;
-// invalid UTF-8 through the renderer is the closest reachable shape.
+// invalid UTF-8 through the renderer is the closest reachable shape. The
+// pathological shapes (long unbroken runs, deep nesting) used to take glamour
+// seconds each; they now take the plain-text fallback, so they must return
+// quickly even under the race detector.
 func TestRenderMarkdownMalformedInput(t *testing.T) {
-	inputs := []string{
-		"\xff\xfe\xfd invalid utf-8 \xc3\x28",
-		strings.Repeat("[", 5000) + strings.Repeat("]", 5000),
-		strings.Repeat("<https://", 2000),
-		"| a |\n|" + strings.Repeat("-|", 3000),
-		"",
+	limit := 2 * time.Second
+	if raceEnabled {
+		limit = 15 * time.Second // the race detector slows glamour ~5-10x
+	}
+	inputs := []struct {
+		src      string
+		fallback bool // must skip glamour (see markdownFits)
+	}{
+		{"\xff\xfe\xfd invalid utf-8 \xc3\x28", false},
+		{strings.Repeat("[", 5000) + strings.Repeat("]", 5000), true},
+		{strings.Repeat("<https://", 2000), true},
+		{"| a |\n|" + strings.Repeat("-|", 3000), true},
+		{strings.Repeat("*a", 20000), true},
+		{strings.Repeat("> ", 250) + "x", true},
+		{strings.Repeat("- ", 250) + "x", true},
+		{"", false},
 	}
 	for i, in := range inputs {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			_ = renderMarkdown(in, 60)
-		}()
+		if got := !markdownFits(in.src); got != in.fallback {
+			t.Errorf("input %d: fallback = %v, want %v", i, got, in.fallback)
+		}
+		done := make(chan string, 1)
+		go func() { done <- renderMarkdown(in.src, 60) }()
 		select {
-		case <-done:
-		case <-time.After(10 * time.Second):
-			t.Fatalf("input %d: renderMarkdown did not return within 10s", i)
+		case out := <-done:
+			if in.fallback && strings.Contains(out, "\x1b[") {
+				t.Errorf("input %d: expected the plain-text fallback, got styled output", i)
+			}
+		case <-time.After(limit):
+			t.Fatalf("input %d: renderMarkdown did not return within %v", i, limit)
 		}
 	}
 }

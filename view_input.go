@@ -22,7 +22,7 @@ func (m model) renderInput() string {
 
 	parts := []string{banner, tagline, "", box}
 	if m.err != nil {
-		parts = append(parts, "", lipgloss.NewStyle().Foreground(colAccent).Render("  "+m.err.Error()))
+		parts = append(parts, "", lipgloss.NewStyle().Foreground(colAccent).Render("  "+plainTerm(m.err.Error())))
 	}
 
 	// Recents — selectable with ↑/↓ (index runs subs first, then threads), each
@@ -43,7 +43,7 @@ func (m model) renderInput() string {
 		parts = append(parts, "", label("recent subreddits", idx))
 		for _, s := range m.recentSubs {
 			bar, st := row(idx == m.inputCursor, idx)
-			parts = append(parts, bar+st.Render("r/"+s))
+			parts = append(parts, bar+st.Render("r/"+plainTerm(s)))
 			idx++
 		}
 	}
@@ -52,9 +52,9 @@ func (m model) renderInput() string {
 		parts = append(parts, "", label("recent threads", idx))
 		for _, t := range m.recentThreads {
 			bar, st := row(idx == m.inputCursor, idx)
-			sub := lipgloss.NewStyle().Foreground(fadeColor(colFaint, m.fade(idx))).Render("  r/" + t.Sub)
+			sub := lipgloss.NewStyle().Foreground(fadeColor(colFaint, m.fade(idx))).Render("  r/" + plainTerm(t.Sub))
 			titleW := max(10, avail-lipgloss.Width(sub)) // leave room so r/sub always fits
-			parts = append(parts, bar+st.Render(hideEmoji(truncate(t.Title, titleW), m.fade(idx) >= 1))+sub)
+			parts = append(parts, bar+st.Render(hideEmoji(truncate(plainTerm(t.Title), titleW), m.fade(idx) >= 1))+sub)
 			idx++
 		}
 	}
@@ -84,7 +84,7 @@ func (m model) inputFooter() string {
 	build := func() string {
 		var parts []string
 		if signedIn {
-			chip := lipgloss.NewStyle().Foreground(colMuted).Render("u/" + m.username)
+			chip := lipgloss.NewStyle().Foreground(colMuted).Render("u/" + plainTerm(m.username))
 			if prefix {
 				chip = metaStyle.Render("signed in as ") + chip
 			}

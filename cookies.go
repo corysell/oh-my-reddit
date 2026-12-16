@@ -35,7 +35,7 @@ import (
 // macOS Keychain prompt can appear.
 
 var (
-	// renew is single-flighted and rate-limited: a burst of 403s (or startup)
+	// renew is single-flighted and rate-limited: a burst of 401s (or startup)
 	// must trigger at most one browser read per cooldown, since reading Chrome's
 	// store can pop a macOS Keychain prompt.
 	renewMu   sync.Mutex
