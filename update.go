@@ -605,7 +605,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.feedMode = feedSearching
 			return m, nil
 		case "o":
-			if err := openBrowser(m.url); err != nil {
+			if err := openBrowser(threadBrowserURL(m.url)); err != nil {
 				m.err = err
 			}
 			return m, nil
