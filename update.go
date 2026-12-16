@@ -189,6 +189,11 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.err = msg.err
+		// A private/quarantined/banned subreddit is a definitive answer about the
+		// content, not the session, so there's nothing to re-verify.
+		if fe := (*forbiddenError)(nil); errors.As(msg.err, &fe) && fe.reason != "" {
+			return m, nil
+		}
 		// The fetch failed for a non-auth reason — often a 429 storm, which is how
 		// a silently-expired session degrades to anonymous, rate-limited browsing.
 		// If we hold a cookie, quietly re-verify it; usernameMsg prompts re-auth

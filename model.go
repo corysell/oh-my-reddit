@@ -183,7 +183,7 @@ type model struct {
 	// auth screen: acquire a reddit session from the browser before the first fetch
 	authMode      authMode        // active sub-state (idle menu / searching / picking / pasting)
 	authTried     bool            // a detection has run (so we can show "couldn't find")
-	authExpired   bool            // a live session went stale (403) — show "reconnect"
+	authExpired   bool            // a live session went stale (401) — show "reconnect"
 	authUnreached bool            // last scan found cookies but couldn't reach reddit to verify
 	authChecked   []string        // browsers examined (shown on failure)
 	authAccounts  []account       // sessions found, for the picker

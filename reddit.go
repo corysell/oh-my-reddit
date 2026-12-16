@@ -9,6 +9,7 @@ import (
 	"html"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"sort"
 	"strconv"
@@ -194,12 +195,26 @@ func (r *redditRequest) fetchBytes(rawURL string) ([]byte, error) {
 			lastErr = fmt.Errorf("reddit busy (%s)", resp.Status)
 			continue
 		case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusUnauthorized:
-			// Likely a missing/stale session — try to (re)acquire one from the
-			// browser and retry immediately; otherwise surface the error.
 			if r.ctx.Err() != nil {
 				return nil, r.ctx.Err()
 			}
-			if header := renewCookie(r.session.Username, r.session.Cookie); header != "" {
+			// Private, quarantined and banned subreddits answer 403 too, with a
+			// JSON reason. That's about the subreddit, not the session, so it
+			// must never cost the user their login.
+			if resp.StatusCode == http.StatusForbidden {
+				if reason := forbiddenReason(body); reason != "" {
+					return nil, &forbiddenError{sub: subredditOf(rawURL), reason: reason}
+				}
+				// A bare 403 is ambiguous. Only treat it as an expired session
+				// when api/me.json agrees we're logged out; a live session (or an
+				// unreachable check) keeps the login.
+				if name, reached := sessionCheck(r.session.Cookie); name != "" || !reached {
+					return nil, &forbiddenError{sub: subredditOf(rawURL)}
+				}
+			}
+			// A missing/stale session: try to (re)acquire one from the browser
+			// and retry immediately; otherwise surface the error.
+			if header := renewSession(r.session.Username, r.session.Cookie); header != "" {
 				r.session.Cookie = header
 				continue // silently rode a fresh browser session; retry
 			}
@@ -292,9 +307,74 @@ type jsonListing struct {
 // context-specific message instead of a raw status line.
 var errNotFound = errors.New("not found")
 
-// errAuth is a 401/403 that a browser-cookie refresh couldn't fix — the reddit
-// session has expired. Callers route this to the connect screen for re-auth.
+// errAuth is a 401 (or a 403 that api/me.json confirms is a logged-out session)
+// that a browser-cookie refresh couldn't fix — the reddit session has expired.
+// Callers route this to the connect screen for re-auth.
 var errAuth = errors.New("session expired")
+
+// Hooks for tests: renewing reads browser cookie stores, and the session check
+// calls api/me.json.
+var (
+	renewSession = renewCookie
+	sessionCheck = fetchUsernameFor
+)
+
+// forbiddenError is a 403 that is about the content, not the session: a private,
+// quarantined, banned or premium-only subreddit. The session stays logged in.
+type forbiddenError struct {
+	sub    string // bare subreddit name, "" when the URL didn't name one
+	reason string // reddit's JSON "reason", "" when it gave none
+}
+
+func (e *forbiddenError) Error() string {
+	where := "that subreddit"
+	if e.sub != "" {
+		where = "r/" + e.sub
+	}
+	switch e.reason {
+	case "private":
+		return where + " is private"
+	case "quarantined":
+		return where + " is quarantined (opt in on reddit.com to view it)"
+	case "banned":
+		return where + " has been banned"
+	case "gold_only":
+		return where + " is for reddit premium members only"
+	case "":
+		return "reddit refused access to " + where + " (403)"
+	default:
+		return "reddit refused access to " + where + " (" + e.reason + ")"
+	}
+}
+
+// forbiddenReasonRe bounds what we accept as a reason, since it reaches the UI.
+var forbiddenReasonRe = regexp.MustCompile(`^[a-z_]{1,32}$`)
+
+// forbiddenReason pulls reddit's "reason" out of a 403 JSON body, e.g.
+// {"reason": "private", "message": "Forbidden", "error": 403}. It returns ""
+// for a body without one (an HTML block page, an auth failure).
+func forbiddenReason(body []byte) string {
+	var v struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(body, &v) != nil || !forbiddenReasonRe.MatchString(v.Reason) {
+		return ""
+	}
+	return v.Reason
+}
+
+// subredditOf returns the subreddit a reddit URL points into ("" if none).
+func subredditOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 2 || parts[0] != "r" {
+		return ""
+	}
+	return plainTerm(parts[1])
+}
 
 // listSort is a subreddit listing order. Its string value is the Reddit URL
 // path segment ("hot", "new", …), so the type doubles as that path component.
@@ -319,6 +399,9 @@ func (r *redditRequest) fetchThreads(subreddit string, sort listSort) ([]thread,
 	ts, jerr := r.fetchThreadsJSON(sub, sort)
 	if jerr == nil && len(ts) > 0 {
 		return ts, nil
+	}
+	if fe := (*forbiddenError)(nil); errors.As(jerr, &fe) && fe.reason != "" {
+		return nil, jerr // RSS won't get into a private subreddit either
 	}
 	if err := r.ctx.Err(); err != nil {
 		return nil, err
@@ -634,6 +717,9 @@ func (r *redditRequest) fetchComments(threadRef string) (batchMsg, error) {
 	// A valid submission can have no replies yet. RSS cannot improve on it.
 	if jerr == nil && (p != nil || len(cs) > 0) {
 		return batchMsg{post: p, comments: cs}, nil
+	}
+	if fe := (*forbiddenError)(nil); errors.As(jerr, &fe) && fe.reason != "" {
+		return batchMsg{}, jerr // RSS won't get into a private subreddit either
 	}
 	if err := r.ctx.Err(); err != nil {
 		return batchMsg{}, err
