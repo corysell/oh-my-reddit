@@ -19,7 +19,7 @@ Compare the archive's SHA-256 hash with the matching line in `SHA256SUMS`, then 
 
 ### Install with Go
 
-With [Go](https://go.dev/dl/) 1.25 or newer, install the latest tagged version of this fork.
+With [Go](https://go.dev/dl/) 1.26 or newer, install the latest tagged version of this fork.
 
 ```sh
 go install github.com/corysell/oh-my-reddit@latest
