@@ -372,7 +372,7 @@ func (m model) displayedComments() []comment {
 	q := strings.ToLower(strings.TrimSpace(m.feedQuery))
 	out := make([]comment, 0, len(m.comments))
 	for _, c := range m.comments {
-		if strings.Contains(strings.ToLower(c.author), q) || strings.Contains(strings.ToLower(c.body), q) {
+		if strings.Contains(strings.ToLower(c.author), q) || strings.Contains(strings.ToLower(stripEmphasis(c.body)), q) {
 			out = append(out, c)
 		}
 	}

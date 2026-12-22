@@ -38,6 +38,7 @@ python3 scripts/release.py v0.2.0  # build archives locally without publishing
 - `commands.go`: async `tea.Cmd`s (poll, fetch, AI requests)
 - `narrate.go`: voice narration and the macOS `say` engine
 - `feed.go`: comment-stream state, AI context, activity metrics
+- `emphasis.go`: bold, italic, strikethrough and escapes in comment bodies
 - `anim.go`: entrance and fade animations
 - `view.go`: top-level view dispatch and shared layout chrome
 - `view_auth.go` / `view_input.go` / `view_list.go` / `view_feed.go`: per-screen rendering

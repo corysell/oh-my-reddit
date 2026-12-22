@@ -51,6 +51,15 @@ func (p *demoPool) next() string {
 // reactions, a bad call sets off a refereeing pile-on — instead of unrelated
 // one-liners arriving in a flat rotation.
 var (
+	// Opens each loop of the demo, so comment formatting can be checked right away.
+	demoFormatting = newPool(
+		"the coaching on this team is *the* worst in the league",
+		"that was **absolutely** a penalty",
+		"we are ~~winning~~ drawing. never mind",
+		"**i have been saying this all season and i will keep saying it until somebody at the club finally listens to me**",
+		`typed with escapes, so these stay asterisks: \*the\* worst`,
+		"not formatting: some_user_name and 2*3*4",
+	)
 	demoChatter = newPool(
 		"anyone got a stream that isn't 47 ads and a virus",
 		"lineup's out and i already hate it",
@@ -176,6 +185,7 @@ type demoScene struct {
 // then it repeats. The rhythm (fast bursts vs. slow lulls) lives here alongside
 // the content, so the two always agree.
 var demoArc = []demoScene{
+	{demoFormatting, 6, 700 * time.Millisecond, false},
 	{demoChatter, 1, 5 * time.Second, false},
 	{demoChatter, 1, 6 * time.Second, false},
 	{demoBuildUp, 2, 2500 * time.Millisecond, false},

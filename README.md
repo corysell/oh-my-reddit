@@ -111,6 +111,7 @@ say "oh my reddit"
 
 - **No OAuth, no app registration.** Comments come from a thread's JSON endpoint on `oauth.reddit.com` (`?sort=new`, reached with your browser session cookie), which carries scores and `parent_id` for replies. If JSON is blocked it falls back to the RSS feed (flat, no scores). Subreddit listings work the same way. When JSON returns a post with no replies, press `t` to read it while the feed waits for the first comment.
 - **Polling.** The feed normally polls every 10 seconds. Only one poll runs at a time. Pressing `r` uses the current request if one is running. Pausing or leaving the feed cancels the poll and any retry delay. It uses conditional requests (`If-None-Match` and `If-Modified-Since`) so Reddit can answer `304 Not Modified` when nothing changed, which is cheap and less likely to get throttled. On `429` or `5xx` it honors `Retry-After` and backs off with jitter.
+- **Comment formatting.** `*italic*`, `**bold**` and `~~strikethrough~~` show as styled text, and a backslash escape like `\*` shows as the plain character. Quotes, lists, links and code are shown as typed. A marker inside a word does not start formatting, so `2*3*4` stays as typed (Reddit would italicize the `3`). The styling depends on your terminal supporting it.
 - **Graceful streaming.** New comments are queued and released one at a time, each fading in, instead of dumping all at once.
 - **Votes and edits.** When a poll returns a comment again, its score, text and reply previews update in place.
 - **Activity sparkline.** The status bar shows a 14-bar sparkline of comments per 30 seconds. The buckets are fixed wall-clock slices, so past bars stay put and the window steps left every 30 seconds. The sparkline and the comments-per-minute rate count every fetched comment, including queued comments and those outside the initial 30 shown, and the rate measures the minute ending at the newest comment because Reddit's listing runs about half a minute behind.
@@ -133,6 +134,7 @@ It's a single `package main` (flat, no subpackages), split by concern:
 | `view_auth.go` | the connect / sign-in screen |
 | `view_input.go` | the input screen (subreddit · URL · demo) |
 | `view_list.go` | the thread list: sort tabs, rows, sections |
+| `emphasis.go` | bold, italic and strikethrough in comments |
 | `view_feed.go` | the comment feed, original-post modal, status bar |
 | `reddit.go` | fetch and parse threads and comments (JSON and RSS), backoff, caching |
 | `image.go` | fetch and render an OP link's image as terminal half-blocks |
