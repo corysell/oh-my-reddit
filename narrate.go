@@ -194,7 +194,7 @@ func (m model) newestNarratable() (comment, bool) {
 // narrateText collapses whitespace and caps length so a single read stays short
 // enough that narration keeps sampling the live edge of the thread.
 func narrateText(body string) string {
-	t := strings.Join(strings.Fields(body), " ")
+	t := strings.Join(strings.Fields(stripEmphasis(body)), " ")
 	if r := []rune(t); len(r) > narrateMaxChars {
 		t = string(r[:narrateMaxChars])
 	}

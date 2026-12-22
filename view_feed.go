@@ -216,11 +216,11 @@ func (m model) renderComment(c comment, width int) string {
 	// Reply reference: show who/what this comment is answering, if we have it.
 	if strings.HasPrefix(c.parentID, "t1_") {
 		if p, ok := m.byName[c.parentID]; ok {
-			ref := "↳ " + plainTerm(p.author) + ": " + truncate(plainTerm(p.body), 48)
+			ref := "↳ " + plainTerm(p.author) + ": " + truncate(stripEmphasis(plainTerm(p.body)), 48)
 			lines = append(lines, widen(lipgloss.NewStyle().Foreground(colFaint).Italic(true)).Render(hideEmoji(ref, settled)))
 		}
 	}
-	lines = append(lines, widen(lipgloss.NewStyle().Foreground(lipgloss.Color(textHex))).Render(hideEmoji(plainTerm(c.body), settled)))
+	lines = append(lines, widen(lipgloss.NewStyle().Foreground(lipgloss.Color(textHex))).Render(formatComment(plainTerm(c.body), settled)))
 
 	block := lipgloss.NewStyle().
 		Border(lipgloss.Border{Left: "▌"}, false, false, false, true).
